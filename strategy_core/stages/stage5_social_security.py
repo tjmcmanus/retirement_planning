@@ -493,7 +493,7 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
         self._log_ss_income(strategy, ss_benefits, taxable_ss)
         self._log_irmaa_assessment(strategy, irmaa_penalty, prior_magi, age_primary, age_spouse, irmaa_headroom, year)
         self._log_roth_conversion_decision(strategy, roth_conversion, optimal_amount, age_primary, age_spouse, aca_info, balances, year)
-        self._log_rmd_planning_outlook(strategy, age_primary, age_spouse, roth_conversion, balances, year)
+        self._log_rmd_planning_outlook(strategy, age_primary, age_spouse, roth_conversion, balances, year, growth_rate)
         
         if daf_contribution > 0 and daf_enhanced_conversion > 0:
             self._log_daf_conversion_enhancement(
@@ -1407,36 +1407,6 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
                 'No conversion',
                 f'BETR did not recommend conversion, or SS income plus constraints left no room. {years_to_rmd} years until RMDs.',
                 years_to_rmd=years_to_rmd
-            )
-    
-    def _log_rmd_planning_outlook(
-        self,
-        strategy: YearlyStrategy,
-        age_primary: int,
-        age_spouse: int,
-        roth_conversion: float,
-        balances: PortfolioBalances,
-        year: int = 0
-    ) -> None:
-        """Log RMD planning outlook."""
-        older_age = max(age_primary, age_spouse)
-        birth_year_primary = year - age_primary if year and age_primary else 1960
-        birth_year_spouse = year - age_spouse if year and age_spouse else 1960
-        rmd_age = get_rmd_age(max(birth_year_primary, birth_year_spouse))
-        years_to_rmd = max(0, rmd_age - older_age)
-        
-        if years_to_rmd > 0 and years_to_rmd <= 10:
-            projected_rmd = balances.traditional / 26.5
-            total_conversion_capacity = roth_conversion * years_to_rmd if roth_conversion > 0 else 0
-            projected_balance_at_rmd = max(0, balances.traditional - total_conversion_capacity)
-            projected_rmd_reduced = projected_balance_at_rmd / 26.5
-            
-            self._log_decision(
-                strategy, 'rmd_decisions', 'RMD Planning Outlook',
-                f'{years_to_rmd} years until RMDs (age {rmd_age})',
-                f'At current conversion rate, could reduce first RMD from ${projected_rmd:,.0f} to ${projected_rmd_reduced:,.0f}',
-                years_to_rmd=years_to_rmd,
-                projected_first_rmd=projected_rmd_reduced
             )
     
     def _log_daf_conversion_enhancement(

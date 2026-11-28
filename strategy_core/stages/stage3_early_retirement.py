@@ -664,6 +664,11 @@ class Stage3EarlyRetirement(BaseLifeStageStrategy):
         # Deduct annual charitable grant from DAF (grants paid out each year)
         new_balances = self._deduct_daf_annual_grant(new_balances, year, start_year)
 
+        # Log RMD planning outlook (pre-RMD years only)
+        self._log_rmd_planning_outlook(
+            strategy, age_primary, age_spouse, roth_conversion, balances, year, growth_rate
+        )
+
         # Update strategy with final values
         strategy.balances = new_balances
         strategy.roth_conversion = roth_conversion

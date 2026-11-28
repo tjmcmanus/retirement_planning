@@ -879,4 +879,62 @@ class BaseLifeStageStrategy(ILifeStageStrategy):
             itemized_savings=savings,
         )
 
+    def _log_rmd_planning_outlook(
+        self,
+        strategy: YearlyStrategy,
+        age_primary: int,
+        age_spouse: int,
+        roth_conversion: float,
+        balances: PortfolioBalances,
+        year: int = 0,
+        growth_rate: float = 1.07
+    ) -> None:
+        """Log RMD planning outlook when RMDs are 1–10 years away.
+
+        Projects the traditional balance forward with portfolio growth so the
+        baseline and reduced-by-conversions first-RMD estimates are meaningful.
+        Called by any pre-RMD stage (3, 4, 5) that has roth_conversion in scope.
+        """
+        from .stages.stage6_rmd import get_rmd_age  # lazy import to avoid circular dependency
+        older_age = max(age_primary, age_spouse)
+        birth_year_primary = year - age_primary if year and age_primary else 1960
+        birth_year_spouse = year - age_spouse if year and age_spouse else 1960
+        rmd_age = get_rmd_age(max(birth_year_primary, birth_year_spouse))
+        years_to_rmd = max(0, rmd_age - older_age)
+
+        if years_to_rmd <= 0 or years_to_rmd > 10:
+            return
+
+        annual_growth = growth_rate - 1.0
+        growth_factor = (1.0 + annual_growth) ** years_to_rmd
+
+        # Baseline: current balance grows untouched until RMD age
+        projected_balance_baseline = balances.traditional * growth_factor
+        projected_rmd_baseline = projected_balance_baseline / 26.5
+
+        # Reduced: conversions reduce the balance before growth compounds
+        total_conversion_capacity = roth_conversion * years_to_rmd if roth_conversion > 0 else 0.0
+        projected_balance_reduced = max(0.0, balances.traditional - total_conversion_capacity) * growth_factor
+        projected_rmd_reduced = projected_balance_reduced / 26.5
+
+        if roth_conversion > 0:
+            reason = (
+                f'At current conversion rate, could reduce first RMD from '
+                f'${projected_rmd_baseline:,.0f} to ${projected_rmd_reduced:,.0f}'
+            )
+        else:
+            reason = (
+                f'No conversions this year. First RMD projected at '
+                f'${projected_rmd_baseline:,.0f} based on current balance with growth.'
+            )
+
+        self._log_decision(
+            strategy, 'rmd_decisions', 'RMD Planning Outlook',
+            f'{years_to_rmd} years until RMDs (age {rmd_age})',
+            reason,
+            years_to_rmd=years_to_rmd,
+            projected_first_rmd=projected_rmd_reduced if roth_conversion > 0 else projected_rmd_baseline
+        )
+
+
 # Made with Bob

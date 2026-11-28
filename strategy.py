@@ -3110,16 +3110,29 @@ def replenish_cash_buffer(balances: PortfolioBalances,
                           target_allocation: Optional[Dict[str, float]] = None,
                           current_agi: float = 0,
                           filing_status: str = 'single',
-                          recent_sales: Optional[List[Dict]] = None) -> Tuple[PortfolioBalances, Dict[str, float], DecisionLog]:
+                          recent_sales: Optional[List[Dict]] = None,
+                          withdrawal_sequence: Optional[str] = None) -> Tuple[PortfolioBalances, Dict[str, float], DecisionLog]:
     """
     Replenish cash buffer to target based on configured years of expenses.
 
     Implements tax-efficient cash buffer maintenance by transferring funds
-    from other accounts in priority order:
-    1. Brokerage → Cash (with smart security selection when available)
-    2. Roth → Cash (tax-free if qualified, avoids LTCG from Brokerage→Cash)
-    3. Traditional → Cash (ordinary income tax, last resort)
-    4. Emergency Roth → Cash (if still short after Traditional)
+    from other accounts.  The order depends on ``withdrawal_sequence``:
+
+    Default (None / taxable-first):
+        1. Brokerage → Cash
+        2. Roth → Cash (tax-free if age-qualified)
+        3. Traditional → Cash (last resort)
+        4. Emergency Roth → Cash (if still short)
+
+    deferred_free_taxable / deferred_taxable_free (Traditional first):
+        1. Traditional → Cash (primary source)
+        2. Brokerage → Cash
+        3. Roth → Cash (if still needed)
+
+    free_deferred_taxable / free_taxable_deferred (Roth first):
+        1. Roth → Cash (primary source)
+        2. Brokerage → Cash
+        3. Traditional → Cash (last resort)
 
     Args:
         balances: Current portfolio balances
@@ -3135,6 +3148,9 @@ def replenish_cash_buffer(balances: PortfolioBalances,
         current_agi: Current AGI for tax rate determination
         filing_status: Tax filing status
         recent_sales: Recent sales for wash sale detection
+        withdrawal_sequence: Configured withdrawal sequence string from config
+            (e.g. 'deferred_free_taxable').  When provided the actual draw
+            order will match the configured sequence.
 
     Returns:
         Tuple of (updated_balances, transaction_log, decision_log)
@@ -3172,10 +3188,22 @@ def replenish_cash_buffer(balances: PortfolioBalances,
     logger.info(f"    Roth:      ${balances.roth:,.2f}")
     logger.info(f"    DAF:       ${balances.daf:,.2f}")
 
+    # Determine effective draw order from the configured sequence
+    _seq = (withdrawal_sequence or "").lower().replace("-", "_")
+    _is_trad_first = _seq in ("deferred_free_taxable", "deferred_taxable_free")
+    _is_roth_first = _seq in ("free_deferred_taxable", "free_taxable_deferred")
+
+    if _is_trad_first:
+        _priority_desc = "Traditional first (tax-deferred), then Brokerage, then Roth"
+    elif _is_roth_first:
+        _priority_desc = "Roth first (tax-free), then Brokerage, then Traditional"
+    else:
+        _priority_desc = "Brokerage first, then Roth if age-qualified, then Traditional as last resort"
+
     dl.add("cash_replenishment", "Cash Buffer Deficit",
            f"Replenish ${cash_deficit:,.0f}",
-           "Cash balance fell below the configured target; sourcing funds in tax-efficient priority order "
-           "(Brokerage first, then Roth if age-qualified, then Traditional as last resort).",
+           f"Cash balance fell below the configured target; sourcing funds in configured priority order "
+           f"({_priority_desc}).",
            cash_balance=f"${balances.cash:,.0f}",
            cash_target=f"${cash_target:,.0f}",
            deficit=f"${cash_deficit:,.0f}")
@@ -3188,9 +3216,13 @@ def replenish_cash_buffer(balances: PortfolioBalances,
         'brokerage_ltcg': 0.0
     }
 
-    # Step 1: Transfer from Brokerage (tax-free return of basis / LTCG)
-    if cash_deficit > 0 and balances.taxable > 0:
-        transfer = min(cash_deficit, balances.taxable)
+    # ── Internal helper: draw from Brokerage ────────────────────────────────
+    def _draw_brokerage(deficit: float) -> float:
+        """Transfer up to ``deficit`` from Brokerage → Cash. Returns remaining deficit."""
+        nonlocal balances
+        if deficit <= 0 or balances.taxable <= 0:
+            return deficit
+        transfer = min(deficit, balances.taxable)
         balances = PortfolioBalances(
             cash=balances.cash + transfer,
             taxable=balances.taxable - transfer,
@@ -3198,12 +3230,11 @@ def replenish_cash_buffer(balances: PortfolioBalances,
             roth=balances.roth,
             daf=balances.daf
         )
-        transactions['brokerage_to_cash'] = transfer
-        
-        # Calculate LTCG from brokerage withdrawal using smart selection if available
-        if brokerage_account is not None and transfer > 0:
+        transactions['brokerage_to_cash'] += transfer
+
+        # Calculate LTCG
+        if brokerage_account is not None:
             try:
-                # Try smart selection first if available
                 if _smart_selection.available and _smart_selection.should_use(portfolio_df, 'Brokerage'):
                     basis_returned, ltcg_realized, plan = _smart_selection.withdraw(
                         amount=transfer,
@@ -3215,8 +3246,7 @@ def replenish_cash_buffer(balances: PortfolioBalances,
                         filing_status=filing_status,
                         recent_sales=recent_sales or [],
                     )
-                    transactions['brokerage_ltcg'] = ltcg_realized
-                    
+                    transactions['brokerage_ltcg'] += ltcg_realized
                     if plan:
                         logger.info(f"  Smart selection: ${transfer:,.0f} from Brokerage to Cash")
                         logger.info(f"    Basis: ${basis_returned:,.0f}, LTCG: ${ltcg_realized:,.0f}")
@@ -3225,64 +3255,37 @@ def replenish_cash_buffer(balances: PortfolioBalances,
                         logger.info(f"  FIFO: ${transfer:,.0f} from Brokerage to Cash: "
                                    f"${basis_returned:,.0f} basis, ${ltcg_realized:,.0f} LTCG")
                 else:
-                    # Fallback to lowest-gain-first (prioritizes zero-gain transactions from Traditional→Brokerage, RMD)
                     basis_returned, ltcg_realized = brokerage_account.withdraw_lowest_gain(transfer, year)
-                    transactions['brokerage_ltcg'] = ltcg_realized
+                    transactions['brokerage_ltcg'] += ltcg_realized
                     logger.info(f"  LOFO (zero-gain first): ${transfer:,.0f} from Brokerage to Cash: "
                                f"${basis_returned:,.0f} basis, ${ltcg_realized:,.0f} LTCG")
             except (KeyError, AttributeError) as e:
                 logger.warning("Brokerage cost-basis unavailable (%s); estimating LTCG at %.0f%%", e, BROKERAGE_LTCG_RATIO * 100)
-                transactions['brokerage_ltcg'] = transfer * BROKERAGE_LTCG_RATIO
+                transactions['brokerage_ltcg'] += transfer * BROKERAGE_LTCG_RATIO
                 logger.info(f"  Transferred ${transfer:,.0f} from Brokerage to Cash "
                            f"(estimated ${transactions['brokerage_ltcg']:,.0f} LTCG)")
         else:
-            # No brokerage account tracking, use default ratio
-            transactions['brokerage_ltcg'] = transfer * BROKERAGE_LTCG_RATIO
+            transactions['brokerage_ltcg'] += transfer * BROKERAGE_LTCG_RATIO
             logger.info(f"  Transferred ${transfer:,.0f} from Brokerage to Cash "
                        f"(estimated ${transactions['brokerage_ltcg']:,.0f} LTCG)")
-        
-        cash_deficit -= transfer
+
+        ltcg = transactions['brokerage_ltcg']
         dl.add("cash_replenishment", "Brokerage → Cash",
                f"Transfer ${transfer:,.0f}",
-               f"Brokerage is the first source: ${transfer - transactions['brokerage_ltcg']:,.0f} is tax-free return of cost basis and "
-               f"${transactions['brokerage_ltcg']:,.0f} is long-term capital gains — preferred over Traditional (ordinary income).",
+               f"Brokerage: ${transfer - ltcg:,.0f} is tax-free return of cost basis and "
+               f"${ltcg:,.0f} is long-term capital gains.",
                transferred=f"${transfer:,.0f}",
-               basis_returned=f"${transfer - transactions['brokerage_ltcg']:,.0f}",
-               ltcg_realized=f"${transactions['brokerage_ltcg']:,.0f}",
-               remaining_deficit=f"${cash_deficit:,.0f}")
+               basis_returned=f"${transfer - ltcg:,.0f}",
+               ltcg_realized=f"${ltcg:,.0f}",
+               remaining_deficit=f"${deficit - transfer:,.0f}")
+        return deficit - transfer
 
-    # Step 2: Roth distribution (tax-free if qualified, preferred over Traditional to avoid future LTCG)
-    if cash_deficit > 0 and balances.roth > 0 and age_primary >= 59.5:
-        distribution = min(cash_deficit, balances.roth * 0.20)  # Max 20% per year (doubled from 10%)
-        balances = PortfolioBalances(
-            cash=balances.cash + distribution,
-            taxable=balances.taxable,
-            traditional=balances.traditional,
-            roth=balances.roth - distribution,
-            daf=balances.daf
-        )
-        transactions['roth_to_cash'] = distribution
-        cash_deficit -= distribution
-        logger.info(f"  Distributed ${distribution:,.0f} from Roth to Cash (tax-free, avoids LTCG)")
-        dl.add("cash_replenishment", "Roth → Cash",
-               f"Distribute ${distribution:,.0f}",
-               "Roth is used before Traditional: qualified distributions are 100% tax-free and "
-               "avoid the LTCG that would arise from routing through Brokerage. "
-               "Capped at 10% of Roth balance to preserve long-term tax-free growth.",
-               distributed=f"${distribution:,.0f}",
-               roth_balance=f"${balances.roth:,.0f}",
-               age=age_primary,
-               remaining_deficit=f"${cash_deficit:,.0f}")
-    elif cash_deficit > 0 and balances.roth > 0 and age_primary < 59.5:
-        dl.add("cash_replenishment", "Roth → Cash Skipped",
-               "No distribution (age < 59½)",
-               "Roth distributions before age 59½ may incur a 10% early-withdrawal penalty; "
-               "Traditional is used instead to avoid the penalty.",
-               age=age_primary)
-
-    # Step 3: Distribute from Traditional (ordinary income tax, last resort for cash)
-    # Blocked before age 59½ — early withdrawal triggers a 10% IRS penalty (IRC §72(t))
-    if cash_deficit > 0 and balances.traditional > 0:
+    # ── Internal helper: draw from Traditional ───────────────────────────────
+    def _draw_traditional(deficit: float, is_primary: bool = False) -> float:
+        """Transfer up to ``deficit`` from Traditional → Cash. Returns remaining deficit."""
+        nonlocal balances
+        if deficit <= 0 or balances.traditional <= 0:
+            return deficit
         if age_primary < EARLY_WITHDRAWAL_PENALTY_AGE:
             dl.add("cash_replenishment", "Traditional → Cash Blocked",
                    "No distribution (age < 59½)",
@@ -3290,35 +3293,52 @@ def replenish_cash_buffer(balances: PortfolioBalances,
                    "penalty (IRC §72(t)). This transfer is blocked to avoid the penalty. "
                    "Build cash reserves from wages or after-tax savings instead.",
                    age=age_primary)
-        else:
-            cash_below_zero = max(0.0, -balances.cash)
-            target_buffer_portion = max(0.0, cash_deficit - cash_below_zero)
-            capped_buffer = min(target_buffer_portion, balances.traditional * 0.20)
-            distribution = min(balances.traditional, cash_below_zero + capped_buffer)
-            balances = PortfolioBalances(
-                cash=balances.cash + distribution,
-                taxable=balances.taxable,
-                traditional=balances.traditional - distribution,
-                roth=balances.roth,
-                daf=balances.daf
-            )
-            transactions['traditional_to_cash'] = distribution
-            cash_deficit = max(0.0, cash_deficit - distribution)
-            logger.info(f"  Distributed ${distribution:,.0f} from Traditional to Cash (ordinary income tax)")
-            dl.add("cash_replenishment", "Traditional → Cash",
-                   f"Distribute ${distribution:,.0f}",
-                   "Traditional is the last resort for cash: every dollar withdrawn is taxed as ordinary income. "
-                   "Capped at 20% of Traditional balance for buffer replenishment.",
-                   distributed=f"${distribution:,.0f}",
-                   traditional_balance=f"${balances.traditional:,.0f}",
-                   remaining_deficit=f"${cash_deficit:,.0f}")
-
-    # Step 4: Emergency Roth if still needed (after Traditional exhausted)
-    if cash_deficit > 0 and balances.roth > 0:
+            return deficit
         cash_below_zero = max(0.0, -balances.cash)
-        target_buffer_portion = max(0.0, cash_deficit - cash_below_zero)
-        capped_buffer = min(target_buffer_portion, balances.roth * 0.10)
-        distribution = min(balances.roth, cash_below_zero + capped_buffer)
+        target_buffer_portion = max(0.0, deficit - cash_below_zero)
+        cap_pct = 1.0 if is_primary else 0.20  # no cap when this is the designated first source
+        capped_buffer = min(target_buffer_portion, balances.traditional * cap_pct)
+        distribution = min(balances.traditional, cash_below_zero + capped_buffer)
+        balances = PortfolioBalances(
+            cash=balances.cash + distribution,
+            taxable=balances.taxable,
+            traditional=balances.traditional - distribution,
+            roth=balances.roth,
+            daf=balances.daf
+        )
+        transactions['traditional_to_cash'] += distribution
+        remaining = max(0.0, deficit - distribution)
+        logger.info(f"  Distributed ${distribution:,.0f} from Traditional to Cash (ordinary income tax)")
+        reason = (
+            "Traditional is the primary cash source per your configured withdrawal sequence. "
+            "Every dollar withdrawn is taxed as ordinary income."
+            if is_primary else
+            "Traditional is the last resort for cash: every dollar withdrawn is taxed as ordinary income. "
+            "Capped at 20% of Traditional balance for buffer replenishment."
+        )
+        dl.add("cash_replenishment", "Traditional → Cash",
+               f"Distribute ${distribution:,.0f}",
+               reason,
+               distributed=f"${distribution:,.0f}",
+               traditional_balance=f"${balances.traditional:,.0f}",
+               remaining_deficit=f"${remaining:,.0f}")
+        return remaining
+
+    # ── Internal helper: draw from Roth ─────────────────────────────────────
+    def _draw_roth(deficit: float, is_primary: bool = False, emergency: bool = False) -> float:
+        """Transfer up to ``deficit`` from Roth → Cash. Returns remaining deficit."""
+        nonlocal balances
+        if deficit <= 0 or balances.roth <= 0:
+            return deficit
+        if age_primary < 59.5 and not emergency:
+            dl.add("cash_replenishment", "Roth → Cash Skipped",
+                   "No distribution (age < 59½)",
+                   "Roth distributions before age 59½ may incur a 10% early-withdrawal penalty; "
+                   "Traditional is used instead to avoid the penalty.",
+                   age=age_primary)
+            return deficit
+        cap_pct = 1.0 if is_primary else (0.10 if emergency else 0.20)
+        distribution = min(deficit, balances.roth * cap_pct)
         balances = PortfolioBalances(
             cash=balances.cash + distribution,
             taxable=balances.taxable,
@@ -3327,15 +3347,54 @@ def replenish_cash_buffer(balances: PortfolioBalances,
             daf=balances.daf
         )
         transactions['roth_to_cash'] += distribution
-        cash_deficit = max(0.0, cash_deficit - distribution)
-        logger.warning(f"  EMERGENCY - Additional ${distribution:,.0f} from Roth to Cash (total: ${transactions['roth_to_cash']:,.0f})")
-        dl.add("cash_replenishment", "Emergency Roth → Cash",
-               f"Emergency distribute ${distribution:,.0f}",
-               "EMERGENCY: Traditional balance was insufficient to cover the remaining deficit. "
-               "An additional Roth distribution was taken as a last resort.",
-               distributed=f"${distribution:,.0f}",
-               total_roth_to_cash=f"${transactions['roth_to_cash']:,.0f}",
-               remaining_deficit=f"${cash_deficit:,.0f}")
+        remaining = max(0.0, deficit - distribution)
+        logger.info(f"  Distributed ${distribution:,.0f} from Roth to Cash (tax-free, avoids LTCG)")
+        if emergency:
+            logger.warning(f"  EMERGENCY - Additional ${distribution:,.0f} from Roth to Cash (total: ${transactions['roth_to_cash']:,.0f})")
+            dl.add("cash_replenishment", "Emergency Roth → Cash",
+                   f"Emergency distribute ${distribution:,.0f}",
+                   "EMERGENCY: Traditional balance was insufficient to cover the remaining deficit. "
+                   "An additional Roth distribution was taken as a last resort.",
+                   distributed=f"${distribution:,.0f}",
+                   total_roth_to_cash=f"${transactions['roth_to_cash']:,.0f}",
+                   remaining_deficit=f"${remaining:,.0f}")
+        else:
+            reason = (
+                "Roth is the primary cash source per your configured withdrawal sequence. "
+                "Qualified distributions are 100% tax-free."
+                if is_primary else
+                "Roth is used before Traditional: qualified distributions are 100% tax-free and "
+                "avoid the LTCG that would arise from routing through Brokerage. "
+                "Capped at 10% of Roth balance to preserve long-term tax-free growth."
+            )
+            dl.add("cash_replenishment", "Roth → Cash",
+                   f"Distribute ${distribution:,.0f}",
+                   reason,
+                   distributed=f"${distribution:,.0f}",
+                   roth_balance=f"${balances.roth:,.0f}",
+                   age=age_primary,
+                   remaining_deficit=f"${remaining:,.0f}")
+        return remaining
+
+    # ── Execute draws in configured order ────────────────────────────────────
+    if _is_trad_first:
+        # deferred_free_taxable / deferred_taxable_free: Traditional → Brokerage → Roth
+        cash_deficit = _draw_traditional(cash_deficit, is_primary=True)
+        cash_deficit = _draw_brokerage(cash_deficit)
+        cash_deficit = _draw_roth(cash_deficit)
+    elif _is_roth_first:
+        # free_deferred_taxable / free_taxable_deferred: Roth → Brokerage → Traditional
+        cash_deficit = _draw_roth(cash_deficit, is_primary=True)
+        cash_deficit = _draw_brokerage(cash_deficit)
+        cash_deficit = _draw_traditional(cash_deficit)
+    else:
+        # Default tax-efficient order: Brokerage → Roth → Traditional → Emergency Roth
+        cash_deficit = _draw_brokerage(cash_deficit)
+        cash_deficit = _draw_roth(cash_deficit)
+        cash_deficit = _draw_traditional(cash_deficit)
+        # Emergency Roth if Traditional was exhausted and deficit remains
+        if cash_deficit > 0:
+            cash_deficit = _draw_roth(cash_deficit, emergency=True)
 
     # Step 5: Absolute guarantee against negative cash balance
     if balances.cash < 0:
@@ -3802,7 +3861,8 @@ def rebalance_accounts(balances: PortfolioBalances,
         balances, cash_txns, cash_dl = replenish_cash_buffer(
             balances, expenses, age_primary, year,
             cash_target_override=cash_target_override,
-            brokerage_account=brokerage_account
+            brokerage_account=brokerage_account,
+            withdrawal_sequence=configured_seq,
         )
         transactions['brokerage_to_cash'] = cash_txns['brokerage_to_cash']
         transactions['traditional_to_cash'] = cash_txns['traditional_to_cash']
@@ -3823,7 +3883,8 @@ def rebalance_accounts(balances: PortfolioBalances,
         balances, cash_txns, cash_dl = replenish_cash_buffer(
             balances, expenses, age_primary, year,
             cash_target_override=cash_target_override,
-            brokerage_account=brokerage_account
+            brokerage_account=brokerage_account,
+            withdrawal_sequence=configured_seq,
         )
         transactions['brokerage_to_cash'] = cash_txns['brokerage_to_cash']
         transactions['traditional_to_cash'] = cash_txns['traditional_to_cash']
@@ -3843,7 +3904,7 @@ def rebalance_accounts(balances: PortfolioBalances,
         balances, cash_txns, cash_dl = replenish_cash_buffer(
             balances, expenses, age_primary, year,
             cash_target_override=cash_target_override,
-            brokerage_account=brokerage_account
+            brokerage_account=brokerage_account,
         )
         transactions['brokerage_to_cash'] = cash_txns['brokerage_to_cash']
         transactions['traditional_to_cash'] = cash_txns['traditional_to_cash']
