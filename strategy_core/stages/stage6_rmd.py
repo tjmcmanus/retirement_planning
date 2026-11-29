@@ -901,10 +901,11 @@ class Stage6RMD(BaseLifeStageStrategy):
             from config import get_config_manager
             import pandas as pd
             
-            # Get stage-specific conversion rate
+            # Honour explicit override from recommendation engine; fall back to config.
             from calculations import get_stage_specific_conversion_rate
-            stage_max_conversion_rate = get_stage_specific_conversion_rate(self.name)
-            
+            config_rate = get_stage_specific_conversion_rate(self.name)
+            stage_max_conversion_rate = max_conversion_rate if max_conversion_rate > 0 else config_rate
+
             tax_brackets = pd.DataFrame(get_income_tax_brackets(year))
             irmaa_brackets = get_medicare_costs(year)
             

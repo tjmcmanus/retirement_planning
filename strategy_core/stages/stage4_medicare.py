@@ -747,11 +747,12 @@ class Stage4Medicare(BaseLifeStageStrategy):
             anticipated_needs.get('estimated_ltcg', 0.0)
         )
         
-        # Get stage-specific conversion rate
+        # Honour explicit override from the recommendation engine; fall back to config.
         try:
             from calculations import get_stage_specific_conversion_rate, getNextHigherTaxRate, get_income_tax_brackets
-            stage_max_rate = get_stage_specific_conversion_rate(self.name)
-            
+            config_rate = get_stage_specific_conversion_rate(self.name)
+            stage_max_rate = max_conversion_rate if max_conversion_rate > 0 else config_rate
+
             # Use next higher rate as expected future rate (RMDs + SS coming)
             tax_brackets = get_income_tax_brackets(year)
             expected_future_rate = getNextHigherTaxRate(stage_max_rate, tax_brackets)

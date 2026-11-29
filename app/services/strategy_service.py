@@ -797,3 +797,76 @@ def income_expense(
         "daf":          [_jsonable(v) for v in col("DAF Contribution").tolist()],
     }
     return {"income": income, "expenses": expenses}
+
+
+# ---------------------------------------------------------------------------
+# Tax Strategy Recommendation Engine
+# ---------------------------------------------------------------------------
+
+def recommend_strategy(
+    goal_id: str,
+    horizon_years: int,
+    start_year: int | None = None,
+) -> dict[str, Any]:
+    """
+    Run the multi-candidate recommendation engine and return the winning plan.
+
+    Args:
+        goal_id:        Goal identifier (e.g. "minimize_lifetime_taxes")
+        horizon_years:  5 or 20
+        start_year:     First projection year (defaults to current year)
+
+    Returns:
+        Full recommendation response dict (see recommendation_engine.run_recommendation)
+    """
+    import datetime as _dt
+    from strategy_core.recommendation_engine import run_recommendation
+    from config import get_config_manager, reload_config
+
+    reload_config()
+    cfg = get_config_manager()
+
+    effective_start = start_year or _dt.date.today().year
+    rate = float(cfg.get("financial_assumptions", "expected_rate_of_return", 6) or 6) / 100
+    end_year = effective_start + horizon_years - 1
+
+    # Base kwargs mirror what _build_strategy() passes to the engine so that
+    # the recommendation runs with the same assumptions as the live plan.
+    base_kwargs: dict[str, Any] = {
+        "growth_rate": 1 + rate,
+        "expense_inflation_rate": float(
+            cfg.get("financial_assumptions", "expense_inflation_rate", 3.0) or 3.0
+        ) / 100,
+        "person1_name": cfg.get("personal_info", "person1_name", "Person1"),
+        "person2_name": cfg.get("personal_info", "person2_name", "Person2"),
+        "max_conversion_rate": float(
+            cfg.get("tax_strategy", "max_roth_conversion_tax_rate", 24) or 24
+        ) / 100,
+        "aca_optimize": bool(cfg.get("healthcare", "aca_marketplace_enrolled", False)),
+        "ss_claiming_age": int(cfg.get("social_security", "person1_ssi_age", 70) or 70),
+        "filing_status": str(
+            cfg.get("tax_info", "filing_status", "married_filing_jointly") or "married_filing_jointly"
+        ),
+        "state": str(cfg.get("personal_info", "retirement_state", "FL") or "FL").upper(),
+    }
+
+    return run_recommendation(
+        goal_id=goal_id,
+        horizon_years=horizon_years,
+        start_year=effective_start,
+        base_kwargs=base_kwargs,
+    )
+
+
+def recommendation_goals(start_year: int | None = None) -> dict[str, Any]:
+    """Return the list of available goals for the user's current stage."""
+    import datetime as _dt
+    from strategy_core.recommendation_goals import goals_as_dict_list
+    from strategy_core.recommendation_engine import _current_stage_name
+
+    effective_start = start_year or _dt.date.today().year
+    stage = _current_stage_name(effective_start)
+    return {
+        "current_stage": stage,
+        "goals": goals_as_dict_list(stage),
+    }

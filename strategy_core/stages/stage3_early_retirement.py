@@ -1014,13 +1014,19 @@ class Stage3EarlyRetirement(BaseLifeStageStrategy):
             anticipated_needs.get('estimated_ltcg', 0.0)
         )
         
-        # Get stage-specific conversion rate
+        # Use the rate passed in from the engine (which may be an override from the
+        # recommendation engine).  Fall back to the stage-specific config rate only
+        # when max_conversion_rate is 0 or not meaningful (i.e. the caller didn't
+        # explicitly set it).
         try:
             from calculations import get_stage_specific_conversion_rate
-            stage_max_rate = get_stage_specific_conversion_rate(self.name)
+            config_rate = get_stage_specific_conversion_rate(self.name)
         except ImportError:
-            stage_max_rate = max_conversion_rate
-        
+            config_rate = max_conversion_rate
+        # Honour explicit override: if the kwarg rate exceeds the config rate, the
+        # recommendation engine is asking for more aggressive conversions — respect it.
+        stage_max_rate = max_conversion_rate if max_conversion_rate > 0 else config_rate
+
         # Use BETR algorithm to optimize conversion
         try:
             from betr_roth_conversion import optimize_conversion_amount

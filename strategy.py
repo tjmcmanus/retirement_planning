@@ -4355,6 +4355,7 @@ class WithdrawalStrategyEngine:
                                      initial_expenses: float,
                                      person1_name: Optional[str] = None,
                                      person2_name: Optional[str] = None,
+                                     per_year_strategy_overrides: Optional[Dict[int, Dict[str, Any]]] = None,
                                      **kwargs) -> pd.DataFrame:
         """
         Calculate withdrawal strategy for multiple years
@@ -4595,6 +4596,19 @@ class WithdrawalStrategyEngine:
             # Use the stage-specific max_conversion_rate from config; fall back to
             # the global kwarg value only when no stage-specific override exists.
             stage_conversion_rate = get_stage_specific_conversion_rate(stage.name)
+
+            # Merge per-year overrides (from recommendation engine) into kwargs.
+            # Overrides take precedence over both stage defaults and global kwargs.
+            # NOTE: we copy the dict so the original overrides map is never mutated —
+            # the recommendation engine reads it again later in _build_yearly_plan.
+            year_overrides: Dict[str, Any] = {}
+            if per_year_strategy_overrides:
+                raw = per_year_strategy_overrides.get(year, {})
+                year_overrides = dict(raw)  # shallow copy — do NOT pop from the original
+
+            # Allow override to supply its own max_conversion_rate; keep stage rate otherwise.
+            effective_conversion_rate = year_overrides.pop('max_conversion_rate', stage_conversion_rate)
+
             strategy = stage.calculate_strategy(
                 year=year,
                 balances=balances,
@@ -4607,7 +4621,7 @@ class WithdrawalStrategyEngine:
                 start_year=start_year,
                 brokerage_account=self.brokerage_account,
                 daf_carryforward_prior=self._daf_carryforward,
-                **{**kwargs, 'max_conversion_rate': stage_conversion_rate},
+                **{**kwargs, **year_overrides, 'max_conversion_rate': effective_conversion_rate},
             )
 
             # Update the engine-level DAF carryforward from this year's result.
@@ -4971,9 +4985,11 @@ def build_withdrawal_strategy_display(start_year: Optional[int] = None,
         logger.debug(f'Using default expenses (Streamlit not available): {e}')
         initial_expenses = kwargs.get('initial_expenses', 120000)
     
-    # Remove initial_balances and initial_expenses from kwargs to avoid duplicate arguments
+    # Remove initial_balances, initial_expenses, and per_year_strategy_overrides from
+    # kwargs to avoid duplicate arguments when passing to calculate_multi_year_strategy.
+    per_year_strategy_overrides = kwargs.pop('per_year_strategy_overrides', None)
     kwargs_filtered = {k: v for k, v in kwargs.items() if k not in ['initial_balances', 'initial_expenses']}
-    
+
     # Create engine and calculate
     engine = WithdrawalStrategyEngine()
     strategy_df = engine.calculate_multi_year_strategy(
@@ -4981,6 +4997,7 @@ def build_withdrawal_strategy_display(start_year: Optional[int] = None,
         end_year=end_year,
         initial_balances=initial_balances,
         initial_expenses=initial_expenses,
+        per_year_strategy_overrides=per_year_strategy_overrides,
         **kwargs_filtered
     )
     

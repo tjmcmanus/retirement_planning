@@ -617,7 +617,8 @@ class Stage7SurvivingSpouse(BaseLifeStageStrategy):
             from load_data import get_income_tax_brackets
             from calculations import get_stage_specific_conversion_rate
 
-            stage_max_conversion_rate = get_stage_specific_conversion_rate(self.name)
+            config_rate = get_stage_specific_conversion_rate(self.name)
+            stage_max_conversion_rate = max_conversion_rate if max_conversion_rate > 0 else config_rate
 
             tax_brackets = get_income_tax_brackets(year)
 

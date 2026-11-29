@@ -192,6 +192,44 @@ async def get_income_expense(start_year: int | None = None, end_year: int = 2050
 
 
 # ---------------------------------------------------------------------------
+# Tax Strategy Recommendation Engine
+# ---------------------------------------------------------------------------
+
+@router.get("/strategy/recommendation-goals")
+async def get_recommendation_goals(start_year: int | None = None) -> dict[str, Any]:
+    """Return available recommendation goals for the user's current life stage."""
+    return await _strategy_call("recommendation_goals", strategy_service.recommendation_goals, start_year)
+
+
+class RecommendStrategyRequest(BaseModel):
+    """Request body for the recommendation engine."""
+    goal: str = Field(description="Goal ID (e.g. 'minimize_lifetime_taxes')")
+    horizon_years: int = Field(default=20, ge=5, le=20, description="Planning horizon: 5 or 20")
+    start_year: int | None = Field(default=None, description="First projection year (null = current year)")
+
+
+@router.post("/strategy/recommend")
+async def post_recommend_strategy(body: RecommendStrategyRequest) -> dict[str, Any]:
+    """
+    Run the multi-candidate recommendation engine for the given goal and horizon.
+
+    Returns the winning year-by-year plan, projected balances, comparison vs
+    baseline, and the runner-up plan.  Computation takes 3–8 seconds for a
+    20-year horizon; a loading spinner should be shown on the frontend.
+    """
+    try:
+        return await run_in_threadpool(
+            strategy_service.recommend_strategy,
+            body.goal,
+            body.horizon_years,
+            body.start_year,
+        )
+    except Exception as exc:
+        logger.exception("Recommendation engine failed")
+        raise HTTPException(status_code=500, detail=f"Recommendation failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
 # Portfolio Hub
 # ---------------------------------------------------------------------------
 

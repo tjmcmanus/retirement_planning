@@ -37,6 +37,19 @@ function strategyPage() {
       { id: "incexp",               label: "📊 Income & Expenses" },
     ],
 
+    // ── Recommendation Engine state ───────────────────────────────
+    rec: {
+      modalOpen: false,
+      loading: false,
+      error: null,
+      goals: { current_stage: "", goals: [] },
+      selectedGoal: null,
+      horizonYears: 20,
+      result: null,
+      applying: false,
+      applyMsg: "",
+    },
+
     selectedWithdrawalStrategyIdx: 1, // Default viewing "Taxable, Tax-Deferred, Tax-Free"
     selectedRothStrategyIdx: 4,       // Default viewing "Roth Conversions to fill 22% Brkt"
     taxStrategyViewMode: "what_if",   // "what_if" or "compared_to"
@@ -1014,6 +1027,162 @@ function strategyPage() {
         const el = document.getElementById(id);
         if (el && el.offsetWidth > 0) Plotly.Plots.resize(el);
       });
+    },
+
+    // ═══════════════════════════════════════════════════════════════
+    //  RECOMMENDATION ENGINE
+    // ═══════════════════════════════════════════════════════════════
+
+    /** Open the goal selector modal; lazy-load goals from the API. */
+    async openRecModal() {
+      this.rec.modalOpen = true;
+      if (!this.rec.goals.goals || !this.rec.goals.goals.length) {
+        try {
+          this.rec.goals = await getJSON("/api/strategy/recommendation-goals");
+          // Pre-select first non-balanced goal
+          if (this.rec.goals.goals && this.rec.goals.goals.length) {
+            this.rec.selectedGoal = this.rec.goals.goals[0].id;
+          }
+        } catch (e) {
+          this.rec.error = "Could not load goals: " + e.message;
+        }
+      }
+    },
+
+    /** Run the recommendation engine for the selected goal and horizon. */
+    async runRecommendation() {
+      if (!this.rec.selectedGoal) return;
+      this.rec.modalOpen = false;
+      this.rec.loading = true;
+      this.rec.error = null;
+      this.rec.result = null;
+      this.rec.applyMsg = "";
+      try {
+        const body = {
+          goal: this.rec.selectedGoal,
+          horizon_years: this.rec.horizonYears,
+          start_year: null,
+        };
+        const r = await fetch("/api/strategy/recommend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) {
+          let detail = r.statusText;
+          try { detail = (await r.json()).detail || detail; } catch (_) {}
+          throw new Error(`${r.status}: ${detail}`);
+        }
+        this.rec.result = await r.json();
+        // Draw the balance comparison chart after Alpine renders the results panel
+        this.$nextTick(() => this._drawRecBalancesChart());
+      } catch (e) {
+        this.rec.error = "Recommendation failed: " + e.message;
+      } finally {
+        this.rec.loading = false;
+      }
+    },
+
+    /** Draw the recommended vs baseline balance area chart. */
+    _drawRecBalancesChart() {
+      const el = document.getElementById("chart-rec-balances");
+      if (!el || !this.rec.result) return;
+      const rec  = this.rec.result.projected_balances;
+      const base = this.rec.result.baseline_balances;
+      if (!rec || !base) return;
+
+      const traces = [
+        { name: "Recommended — Total",  x: rec.years,  y: rec.total,  type: "scatter", mode: "lines", line: { color: "#3b82d4", width: 2.5 } },
+        { name: "Current Plan — Total", x: base.years, y: base.total, type: "scatter", mode: "lines", line: { color: "#e5e7eb", width: 2, dash: "dash" } },
+        { name: "Roth",        x: rec.years, y: rec.roth,        type: "scatter", mode: "lines", stackgroup: "rec", fill: "tonexty", line: { color: "#aa96da", width: 0 }, fillcolor: "rgba(170,150,218,.35)" },
+        { name: "Traditional", x: rec.years, y: rec.traditional, type: "scatter", mode: "lines", stackgroup: "rec", fill: "tonexty", line: { color: "#f38181", width: 0 }, fillcolor: "rgba(243,129,129,.30)" },
+        { name: "Taxable",     x: rec.years, y: rec.taxable,     type: "scatter", mode: "lines", stackgroup: "rec", fill: "tonexty", line: { color: "#4ecdc4", width: 0 }, fillcolor: "rgba(78,205,196,.30)" },
+      ];
+
+      Plotly.react(el, traces, {
+        margin: { t: 10, b: 40, l: 60, r: 10 },
+        xaxis: { title: "" },
+        yaxis: { title: "", tickformat: "$,.0f", tickprefix: "" },
+        legend: { orientation: "h", y: -0.15 },
+        height: 280,
+        font: { family: "-apple-system,sans-serif", size: 11 },
+        paper_bgcolor: "transparent", plot_bgcolor: "transparent",
+      }, { responsive: true, displayModeBar: false });
+    },
+
+    /** Preview: scroll to plan tab (display-only, no config change). */
+    previewRecommendation() {
+      this.activeTab = "plan";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      this.rec.applyMsg = "Preview mode: showing long-term plan. No config changes were made.";
+    },
+
+    /** Apply: write the winning strategy's conversion target + withdrawal sequence to config. */
+    async applyRecommendation() {
+      if (!this.rec.result) return;
+      this.rec.applying = true;
+      this.rec.applyMsg = "";
+      try {
+        // Determine the most common conversion target in the winning plan
+        const targets = this.rec.result.yearly_plan.map(r => r.recommended_conversion_target);
+        // Tally frequency
+        const freq = {};
+        targets.forEach(t => { freq[t] = (freq[t] || 0) + 1; });
+        const topTarget = Object.entries(freq).sort((a,b) => b[1]-a[1])[0]?.[0] || "fill_22";
+
+        const changes = {
+          tax_strategy: {
+            roth_conversion_target: topTarget === "Current Config" ? undefined : topTarget,
+          },
+        };
+        // Remove undefined keys
+        Object.keys(changes.tax_strategy).forEach(k => {
+          if (changes.tax_strategy[k] === undefined) delete changes.tax_strategy[k];
+        });
+
+        if (Object.keys(changes.tax_strategy).length === 0) {
+          this.rec.applyMsg = "No config changes needed — plan already matches recommendation.";
+          return;
+        }
+
+        const r = await fetch("/api/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ changes }),
+        });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          throw new Error(d.message || r.statusText);
+        }
+        this.config = (await r.json()).config;
+        this.rec.applyMsg = `✓ Applied: ${this.recTargetLabel(topTarget)} written to config. Reload the strategy to see the full plan.`;
+      } catch (e) {
+        this.rec.applyMsg = "Apply failed: " + e.message;
+      } finally {
+        this.rec.applying = false;
+      }
+    },
+
+    /** Convert a target_id like "fill_22" to a human-readable label. */
+    recTargetLabel(targetId) {
+      const labels = {
+        none:             "No Conversions",
+        fill_0:           "Fill 0% Bracket",
+        fill_10:          "Fill 10% Bracket",
+        fill_12:          "Fill 12% Bracket",
+        irmaa_1:          "Fill 22% / IRMAA Tier 1",
+        fill_22:          "Fill 22% Bracket",
+        irmaa_2:          "Fill to IRMAA Tier 2",
+        irmaa_3:          "Fill to IRMAA Tier 3",
+        irmaa_4:          "Fill 24% / IRMAA Tier 4",
+        fill_24:          "Fill 24% Bracket",
+        fill_32:          "Fill 32% Bracket",
+        irmaa_5:          "Fill to IRMAA Tier 5",
+        fill_35:          "Fill 35% Bracket",
+        max:              "Maximum Conversion",
+        balanced_current: "Current Plan Config",
+      };
+      return labels[targetId] || targetId;
     },
   };
 }

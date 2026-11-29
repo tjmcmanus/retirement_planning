@@ -9,7 +9,7 @@
   <script defer src="/static/nav.js"></script>
   <script defer src="/vendor/plotly-2.35.2.min.js"></script>
   <script defer src="/vendor/tabulator-6.3.1.min.js"></script>
-  <script defer src="/static/strategy.js?v=20261127a"></script>
+  <script defer src="/static/strategy.js?v=20261129c"></script>
   <script defer src="/vendor/alpine-3.14.9.min.js"></script>
   <style>
     /* ── Tab bar ─────────────────────────────────────────────────── */
@@ -217,6 +217,106 @@
     @media (max-width: 600px) {
       .bucket-grid { grid-template-columns: 1fr; }
       .metrics .metric-card { flex: 1 1 140px; }
+    }
+
+    /* ── Recommendation Engine ───────────────────────────────────── */
+    .rec-btn-wrap { margin: 1rem 0 1.75rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    .rec-btn {
+      background: linear-gradient(135deg,#2b4c7e,#3b82d4);
+      color:#fff; border:none; border-radius:6px; padding:.55rem 1.25rem;
+      font-size:.88rem; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:.5rem;
+    }
+    .rec-btn:hover { opacity:.9; }
+    .rec-btn:disabled { opacity:.55; cursor:not-allowed; }
+
+    /* modal overlay */
+    .rec-modal-overlay {
+      position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:1000;
+      display:flex; align-items:center; justify-content:center;
+    }
+    .rec-modal {
+      background:#fff; border-radius:8px; padding:1.5rem 1.75rem;
+      max-width:580px; width:92%; box-shadow:0 8px 32px rgba(0,0,0,.18);
+      max-height:85vh; overflow-y:auto;
+    }
+    .rec-modal h3 { font-size:1.1rem; margin-bottom:.25rem; }
+    .rec-modal .rec-modal-sub { font-size:.82rem; color:#57606a; margin-bottom:1rem; }
+
+    /* goal cards */
+    .rec-goal-grid { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; margin-bottom:1rem; }
+    .rec-goal-card {
+      border:2px solid #e5e7eb; border-radius:6px; padding:.7rem .9rem;
+      cursor:pointer; transition:border-color .15s, background .15s;
+      background:#fafbfc;
+    }
+    .rec-goal-card:hover { border-color:#3b82d4; background:#f0f7ff; }
+    .rec-goal-card.selected { border-color:#3b82d4; background:#e8f2ff; }
+    .rec-goal-card .gc-title { font-size:.86rem; font-weight:700; margin-bottom:.2rem; }
+    .rec-goal-card .gc-desc  { font-size:.74rem; color:#57606a; }
+
+    /* horizon toggle */
+    .rec-horizon { display:flex; align-items:center; gap:.6rem; margin-bottom:1rem; font-size:.84rem; }
+    .rec-horizon label { font-weight:600; }
+    .rec-horizon button {
+      border:1px solid #e5e7eb; background:#fafbfc; border-radius:4px;
+      padding:.3rem .75rem; font-size:.82rem; cursor:pointer; color:#57606a;
+    }
+    .rec-horizon button.active { background:#3b82d4; color:#fff; border-color:#3b82d4; font-weight:600; }
+
+    /* modal actions */
+    .rec-modal-actions { display:flex; gap:.75rem; justify-content:flex-end; margin-top:1rem; }
+    .rec-modal-actions button { padding:.4rem 1rem; border-radius:4px; font-size:.85rem; cursor:pointer; }
+    .rec-cancel { background:#f7f8fa; border:1px solid #e5e7eb; color:#374151; }
+    .rec-run    { background:#3b82d4; border:none; color:#fff; font-weight:600; }
+    .rec-run:disabled { opacity:.55; cursor:not-allowed; }
+
+    /* results panel */
+    .rec-results { margin-top:2rem; }
+    .rec-results-header { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:.75rem; margin-bottom:1.25rem; }
+    .rec-results-title { font-size:1.15rem; font-weight:700; }
+    .rec-improvement-badge {
+      background:#d1fae5; color:#065f46; border:1px solid #bbf7d0;
+      border-radius:6px; padding:.35rem .9rem; font-size:.85rem; font-weight:700;
+    }
+    .rec-improvement-badge.neutral { background:#f1f5f9; color:#57606a; border-color:#e5e7eb; }
+    .rec-compare-row { display:flex; gap:1rem; flex-wrap:wrap; margin-bottom:1.25rem; }
+    .rec-compare-card {
+      flex:1 1 180px; background:#f7f8fa; border:1px solid #e5e7eb;
+      border-radius:6px; padding:.7rem 1rem;
+    }
+    .rec-compare-card .label { font-size:.73rem; color:#57606a; margin-bottom:.2rem; }
+    .rec-compare-card .value { font-size:1.1rem; font-weight:700; }
+    .rec-compare-card .value.green { color:#16a34a; }
+    .rec-compare-card .value.red   { color:#dc2626; }
+
+    /* year-by-year plan table */
+    .rec-plan-table { width:100%; border-collapse:collapse; font-size:.8rem; margin-bottom:1.25rem; }
+    .rec-plan-table th { background:#f9fafb; border-bottom:2px solid #e5e7eb; padding:7px 10px; text-align:left; font-weight:600; color:#374151; }
+    .rec-plan-table th.r { text-align:right; }
+    .rec-plan-table td { padding:6px 10px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+    .rec-plan-table td.r { text-align:right; font-variant-numeric:tabular-nums; }
+    .rec-plan-table tr:hover td { background:#f9fafb; }
+    .hc-badge { font-size:.65rem; font-weight:700; padding:1px 5px; border-radius:3px; white-space:nowrap; }
+    .hc-employer { background:#dbeafe; color:#1e40af; }
+    .hc-aca      { background:#fef3c7; color:#92400e; }
+    .hc-retiree  { background:#ede9fe; color:#5b21b6; }
+    .hc-medicare { background:#d1fae5; color:#065f46; }
+    .guard-pill  { font-size:.62rem; font-weight:700; padding:1px 5px; border-radius:3px; background:#fee2e2; color:#991b1b; margin-left:3px; }
+
+    /* plan chart */
+    #chart-rec-balances { height:280px; }
+
+    /* apply buttons */
+    .rec-apply-row { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; margin-top:.75rem; }
+    .rec-apply-btn { background:#2b4c7e; color:#fff; border:none; border-radius:4px; padding:.4rem 1rem; font-size:.84rem; font-weight:600; cursor:pointer; }
+    .rec-apply-btn:hover { background:#3b82d4; }
+    .rec-apply-btn:disabled { opacity:.55; cursor:not-allowed; }
+    .rec-preview-btn { background:#f7f8fa; border:1px solid #3b82d4; color:#3b82d4; border-radius:4px; padding:.4rem 1rem; font-size:.84rem; font-weight:600; cursor:pointer; }
+    .rec-preview-btn:hover { background:#e8f2ff; }
+
+    @media (max-width:600px) {
+      .rec-goal-grid { grid-template-columns:1fr; }
+      .rec-compare-row .rec-compare-card { flex:1 1 140px; }
     }
   </style>
 </head>
@@ -885,6 +985,180 @@
               ℹ️ <em>Anticipated 1st Year RMD</em> = Required Minimum Distribution in your first mandatory distribution year (age 73/75), calculated on projected Traditional balances after strategy distributions and Roth conversions.
               <em>Total Net Legacy</em> = Projected ending portfolio balance after all lifetime taxes and distributions compounded forward. All values reflect today's dollars.
             </p>
+
+            <!-- ═══════════════════════════════════════════════════════════
+                 RECOMMEND MY STRATEGY ENGINE
+            ════════════════════════════════════════════════════════════ -->
+            <hr style="margin:2rem 0; border:none; border-top:1px solid var(--border);">
+
+            <div class="rec-btn-wrap">
+              <button class="rec-btn" @click="openRecModal()" :disabled="rec.loading">
+                <span>✨</span>
+                <span x-text="rec.loading ? 'Calculating…' : 'Recommend My Strategy'"></span>
+              </button>
+              <span class="muted small" x-show="rec.loading">Running 20-year projections for each strategy… this takes a few seconds.</span>
+              <span class="muted small" x-show="rec.error" style="color:#dc2626;" x-text="rec.error"></span>
+            </div>
+
+            <!-- ── Goal Selector Modal ──────────────────────────────── -->
+            <div class="rec-modal-overlay" x-show="rec.modalOpen" x-cloak @click.self="rec.modalOpen=false">
+              <div class="rec-modal">
+                <h3>✨ Recommend My Strategy</h3>
+                <p class="rec-modal-sub">
+                  Select your desired outcome, choose a planning horizon, then let the engine
+                  find the best annual tax strategy for your situation.
+                  <span x-show="rec.goals.current_stage" style="font-weight:600;">
+                    Current stage: <span x-text="rec.goals.current_stage"></span>
+                  </span>
+                </p>
+
+                <!-- Goal cards -->
+                <div class="rec-goal-grid">
+                  <template x-for="g in (rec.goals.goals || [])" :key="g.id">
+                    <div class="rec-goal-card"
+                         :class="rec.selectedGoal === g.id ? 'selected' : ''"
+                         @click="rec.selectedGoal = g.id">
+                      <div class="gc-title" x-text="g.label"></div>
+                      <div class="gc-desc" x-text="g.description"></div>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- Horizon toggle -->
+                <div class="rec-horizon">
+                  <label>Planning Horizon:</label>
+                  <button type="button" :class="rec.horizonYears===5 ? 'active' : ''" @click="rec.horizonYears=5">5 Years</button>
+                  <button type="button" :class="rec.horizonYears===20 ? 'active' : ''" @click="rec.horizonYears=20">20 Years</button>
+                </div>
+
+                <div class="rec-modal-actions">
+                  <button class="rec-cancel" type="button" @click="rec.modalOpen=false">Cancel</button>
+                  <button class="rec-run" type="button"
+                          :disabled="!rec.selectedGoal || rec.loading"
+                          @click="runRecommendation()">
+                    <span x-text="rec.loading ? 'Calculating…' : '✨ Run Recommendation'"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ── Results Panel ────────────────────────────────────── -->
+            <template x-if="rec.result">
+              <div class="rec-results">
+                <div class="rec-results-header">
+                  <div>
+                    <div class="rec-results-title" x-text="'🎯 ' + rec.result.goal_label"></div>
+                    <div class="muted small" x-text="rec.result.current_stage + ' · ' + rec.result.horizon_years + '-Year Horizon · ' + rec.result.candidates_evaluated + ' candidates evaluated'"></div>
+                  </div>
+                  <div class="rec-improvement-badge"
+                       :class="rec.result.improvement_pct <= 0 ? 'neutral' : ''"
+                       x-text="rec.result.improvement_pct > 0 ? '+' + rec.result.improvement_pct.toFixed(1) + '% vs current plan' : 'Current plan is optimal'">
+                  </div>
+                </div>
+
+                <!-- Comparison metrics -->
+                <div class="rec-compare-row">
+                  <div class="rec-compare-card">
+                    <div class="label">Tax Savings vs Current Plan</div>
+                    <div class="value" :class="rec.result.comparison.tax_savings > 0 ? 'green' : 'red'"
+                         x-text="(rec.result.comparison.tax_savings >= 0 ? 'Save ' : '-') + fmt$(Math.abs(rec.result.comparison.tax_savings))"></div>
+                  </div>
+                  <div class="rec-compare-card">
+                    <div class="label">Portfolio at Horizon</div>
+                    <div class="value" :class="rec.result.comparison.portfolio_improvement > 0 ? 'green' : ''"
+                         x-text="fmt$(rec.result.summary.total_at_horizon)"></div>
+                  </div>
+                  <div class="rec-compare-card">
+                    <div class="label">Total Roth Converted</div>
+                    <div class="value" x-text="fmt$(rec.result.summary.total_roth_converted)"></div>
+                  </div>
+                  <div class="rec-compare-card">
+                    <div class="label">Total IRMAA Paid</div>
+                    <div class="value" :class="rec.result.summary.total_irmaa > 0 ? 'red' : ''"
+                         x-text="rec.result.summary.total_irmaa > 0 ? fmt$(rec.result.summary.total_irmaa) : '$0'"></div>
+                  </div>
+                </div>
+
+                <!-- Projected balance chart: recommended vs baseline -->
+                <h4 style="margin:0 0 .5rem; font-size:.9rem;">📈 Projected Portfolio — Recommended vs Current Plan</h4>
+                <p class="muted small" style="margin-bottom:.5rem;">
+                  Chart shows the winning strategy applied uniformly. The year-by-year table below shows the per-year optimal target — use those targets as your annual conversion guide.
+                </p>
+                <div id="chart-rec-balances"></div>
+
+                <!-- Year-by-year plan table -->
+                <h4 style="margin:1.25rem 0 .5rem; font-size:.9rem;">📋 Year-by-Year Recommended Strategy</h4>
+                <div style="overflow-x:auto;">
+                  <table class="rec-plan-table">
+                    <thead>
+                      <tr>
+                        <th>Year</th>
+                        <th>Age</th>
+                        <th>Stage</th>
+                        <th>Recommended Target</th>
+                        <th>Healthcare</th>
+                        <th class="r">Trad Dist</th>
+                        <th class="r">RMD</th>
+                        <th class="r">Roth Converted</th>
+                        <th class="r">Fed Tax</th>
+                        <th class="r">MAGI</th>
+                        <th class="r">IRMAA</th>
+                        <th>Reasoning</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="row in rec.result.yearly_plan" :key="row.year">
+                        <tr>
+                          <td x-text="row.year"></td>
+                          <td x-text="row.age"></td>
+                          <td style="font-size:.74rem; color:#57606a;" x-text="row.stage.replace('Stage ','S').replace(':','')"></td>
+                          <td>
+                            <span x-text="recTargetLabel(row.recommended_conversion_target)"></span>
+                            <template x-if="row.irmaa_guard">
+                              <span class="guard-pill">IRMAA guard</span>
+                            </template>
+                            <template x-if="row.aca_guard">
+                              <span class="guard-pill" style="background:#fef3c7;color:#92400e;">ACA guard</span>
+                            </template>
+                          </td>
+                          <td>
+                            <span class="hc-badge" :class="'hc-' + row.healthcare_mode" x-text="row.healthcare_mode"></span>
+                          </td>
+                          <td class="r" x-text="row.traditional_dist > 0 ? fmt$(row.traditional_dist) : '—'"></td>
+                          <td class="r" x-text="row.rmd > 0 ? fmt$(row.rmd) : '—'"></td>
+                          <td class="r" x-text="row.roth_converted > 0 ? fmt$(row.roth_converted) : '—'"></td>
+                          <td class="r" x-text="fmt$(row.federal_tax)"></td>
+                          <td class="r" style="color:#374151;" x-text="row.magi > 0 ? fmt$(row.magi) : '—'"></td>
+                          <td class="r" :class="row.irmaa > 0 ? 'cell-red-shade' : ''" x-text="row.irmaa > 0 ? fmt$(row.irmaa) : '—'"></td>
+                          <td style="font-size:.72rem; color:#57606a; max-width:200px;" x-text="row.reasoning"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Apply / Preview buttons -->
+                <div class="rec-apply-row">
+                  <button class="rec-preview-btn" type="button" @click="previewRecommendation()">
+                    👁 Preview Plan (display only)
+                  </button>
+                  <button class="rec-apply-btn" type="button" @click="applyRecommendation()" :disabled="rec.applying">
+                    <span x-text="rec.applying ? 'Applying…' : '⚡ Apply to Config'"></span>
+                  </button>
+                  <span class="muted small" x-text="rec.applyMsg"></span>
+                </div>
+
+                <!-- Runner-up hint -->
+                <template x-if="rec.result.runner_up">
+                  <p class="muted small" style="margin-top:.5rem;">
+                    Runner-up: <strong x-text="recTargetLabel(rec.result.runner_up.target_id)"></strong>
+                    — score <span x-text="rec.result.runner_up.score"></span>
+                    vs winner <span x-text="rec.result.score"></span>
+                  </p>
+                </template>
+              </div>
+            </template>
+
           </div>
         </div>
 

@@ -402,8 +402,8 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
         
         # Ensure 90% standard deduction target met
         new_balances, transactions = self._ensure_standard_deduction_target(
-            new_balances, transactions, taxable_ss, roth_conversion,
-            min_ordinary_income_target, year
+            strategy, new_balances, transactions, taxable_ss, roth_conversion,
+            min_ordinary_income_target, std_deduction, year
         )
         
         # Apply growth
@@ -860,7 +860,8 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
             from betr_roth_conversion import optimize_conversion_amount, BETRInputs, calculate_betr
             from calculations import get_stage_specific_conversion_rate
 
-            stage_max_conversion_rate = get_stage_specific_conversion_rate(self.name)
+            config_rate = get_stage_specific_conversion_rate(self.name)
+            stage_max_conversion_rate = max_conversion_rate if max_conversion_rate > 0 else config_rate
 
             # When 60-day rollover is ON, cash above the safety reserve supplements
             # brokerage as the source for the conversion tax — same logic as Stage 3/4.
@@ -1229,21 +1230,23 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
     
     def _ensure_standard_deduction_target(
         self,
+        strategy: 'YearlyStrategy',
         balances: PortfolioBalances,
         transactions: Dict[str, float],
         taxable_ss: float,
         roth_conversion: float,
         min_ordinary_income_target: float,
+        std_deduction: float,
         year: int
     ) -> Tuple[PortfolioBalances, Dict[str, float]]:
         """Ensure 90% standard deduction target is met with ordinary income."""
         trad_withdrawal_so_far = transactions['traditional_to_cash'] + transactions['traditional_to_brokerage']
         ordinary_income_so_far = taxable_ss + roth_conversion + trad_withdrawal_so_far
-        
+
         if ordinary_income_so_far < min_ordinary_income_target and balances.traditional > 0:
             additional_needed = min_ordinary_income_target - ordinary_income_so_far
             additional_withdrawal = min(additional_needed, balances.traditional)
-            
+
             balances = PortfolioBalances(
                 cash=balances.cash + additional_withdrawal,
                 taxable=balances.taxable,
@@ -1252,18 +1255,38 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
                 daf=balances.daf
             )
             transactions['traditional_to_cash'] += additional_withdrawal
-            
-            logger.info(f"Year {year}: Added ${additional_withdrawal:,.0f} Traditional withdrawal to reach 90% std deduction target")
-            
+
+            logger.info(
+                f"Year {year}: Added ${additional_withdrawal:,.0f} Traditional withdrawal "
+                f"to reach 90% std deduction target (${min_ordinary_income_target:,.0f})"
+            )
+
             self._log_decision(
-                None, 'tax_strategy', 'Standard Deduction Optimization (0% Tax)',
+                strategy, 'tax_strategy', 'Standard Deduction Optimization (0% Tax)',
                 f'Added ${additional_withdrawal:,.0f} Traditional withdrawal',
-                f'Reached 90% of standard deduction target',
+                f'Roth conversion + SS income ({ordinary_income_so_far - additional_withdrawal:,.0f}) '
+                f'+ ${additional_withdrawal:,.0f} withdrawal = 90% of standard deduction '
+                f'(${min_ordinary_income_target:,.0f}), resulting in ~0% marginal tax on these dollars.',
+                std_deduction=std_deduction,
+                target_income=min_ordinary_income_target,
                 additional_withdrawal=additional_withdrawal
             )
         elif ordinary_income_so_far >= min_ordinary_income_target:
             logger.info(f"Year {year}: Ordinary income ${ordinary_income_so_far:,.0f} already meets target")
-        
+
+            _target_ratio = ordinary_income_so_far / min_ordinary_income_target if min_ordinary_income_target > 0 else 999
+            if _target_ratio <= 2.0:
+                self._log_decision(
+                    strategy, 'tax_strategy', 'Standard Deduction Optimization (0% Tax)',
+                    'Target met via SS income + Roth conversion + buffer withdrawals',
+                    f'Ordinary income of ${ordinary_income_so_far:,.0f} meets the 90% standard deduction '
+                    f'target (${min_ordinary_income_target:,.0f}). The standard deduction '
+                    f'(${std_deduction:,.0f}) offsets the first ${std_deduction:,.0f} of income, '
+                    f'keeping the marginal rate on the last dollars at ~0%.',
+                    std_deduction=std_deduction,
+                    target_income=min_ordinary_income_target
+                )
+
         return balances, transactions
     
     def _calculate_taxes(
