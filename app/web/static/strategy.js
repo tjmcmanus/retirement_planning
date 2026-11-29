@@ -1117,30 +1117,74 @@ function strategyPage() {
       this.rec.applyMsg = "Preview mode: showing long-term plan. No config changes were made.";
     },
 
-    /** Apply: write the winning strategy's conversion target + withdrawal sequence to config. */
+    /**
+     * Apply: write the winning strategy's per-stage conversion rates to config.
+     *
+     * What gets written:
+     *   tax_strategy.roth_conversion_target   — the most-used target across all years
+     *   tax_strategy.stage_N_max_conversion_rate — per-stage rate derived from the
+     *       most-recommended target for years that belong to each stage (1–6)
+     *
+     * What is NOT changed:
+     *   - withdrawal_sequence (user controls account draw order separately)
+     *   - Any other config keys
+     */
     async applyRecommendation() {
       if (!this.rec.result) return;
       this.rec.applying = true;
       this.rec.applyMsg = "";
       try {
-        // Determine the most common conversion target in the winning plan
-        const targets = this.rec.result.yearly_plan.map(r => r.recommended_conversion_target);
-        // Tally frequency
+        const plan = this.rec.result.yearly_plan;
+        const SKIP = new Set(["balanced_current", "Current Plan Config", ""]);
+
+        // ── 1. Per-stage modal rate (most common recommended rate for each stage) ──
+        const stageRateMap = {
+          "Stage 1": [], "Stage 2": [], "Stage 3": [],
+          "Stage 4": [], "Stage 5": [], "Stage 6": [],
+        };
+        // Map target_id → rate pct integer
+        const targetToPct = {
+          none: 0, fill_0: 0, fill_10: 10, fill_12: 12, irmaa_1: 12,
+          fill_22: 22, irmaa_2: 22, irmaa_3: 22, fill_24: 24, irmaa_4: 24,
+          fill_32: 32, irmaa_5: 32, fill_35: 35, max: 37,
+        };
+        for (const row of plan) {
+          const t = row.recommended_conversion_target;
+          if (SKIP.has(t)) continue;
+          // Map stage name like "Stage 3: Early Retirement" → "Stage 3"
+          const stageKey = (row.stage || "").replace(/:.*/, "").trim();
+          if (stageRateMap[stageKey] !== undefined) {
+            const pct = targetToPct[t];
+            if (pct !== undefined) stageRateMap[stageKey].push(pct);
+          }
+        }
+
+        // ── 2. Global roth_conversion_target — most frequent across all years ──
+        const allTargets = plan.map(r => r.recommended_conversion_target).filter(t => !SKIP.has(t));
         const freq = {};
-        targets.forEach(t => { freq[t] = (freq[t] || 0) + 1; });
+        allTargets.forEach(t => { freq[t] = (freq[t] || 0) + 1; });
         const topTarget = Object.entries(freq).sort((a,b) => b[1]-a[1])[0]?.[0] || "fill_22";
 
-        const changes = {
-          tax_strategy: {
-            roth_conversion_target: topTarget === "Current Config" ? undefined : topTarget,
-          },
-        };
-        // Remove undefined keys
-        Object.keys(changes.tax_strategy).forEach(k => {
-          if (changes.tax_strategy[k] === undefined) delete changes.tax_strategy[k];
-        });
+        // ── 3. Build config changes ──
+        const taxStrategy = {};
+        if (topTarget) taxStrategy.roth_conversion_target = topTarget;
 
-        if (Object.keys(changes.tax_strategy).length === 0) {
+        const stageLabels = { "Stage 1": 1, "Stage 2": 2, "Stage 3": 3,
+                               "Stage 4": 4, "Stage 5": 5, "Stage 6": 6 };
+        const stageChanges = [];
+        for (const [stageKey, rates] of Object.entries(stageRateMap)) {
+          if (!rates.length) continue;
+          // Modal rate for this stage
+          const rateFreq = {};
+          rates.forEach(r => { rateFreq[r] = (rateFreq[r] || 0) + 1; });
+          const modalRate = parseInt(Object.entries(rateFreq).sort((a,b)=>b[1]-a[1])[0][0]);
+          const stageNum = stageLabels[stageKey];
+          const configKey = `stage_${stageNum}_max_conversion_rate`;
+          taxStrategy[configKey] = modalRate;
+          stageChanges.push(`Stage ${stageNum}: ${modalRate}%`);
+        }
+
+        if (Object.keys(taxStrategy).length === 0) {
           this.rec.applyMsg = "No config changes needed — plan already matches recommendation.";
           return;
         }
@@ -1148,14 +1192,21 @@ function strategyPage() {
         const r = await fetch("/api/config", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ changes }),
+          body: JSON.stringify({ changes: { tax_strategy: taxStrategy } }),
         });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
           throw new Error(d.message || r.statusText);
         }
         this.config = (await r.json()).config;
-        this.rec.applyMsg = `✓ Applied: ${this.recTargetLabel(topTarget)} written to config. Reload the strategy to see the full plan.`;
+
+        const stageDetail = stageChanges.length
+          ? ` Per-stage rates: ${stageChanges.join(", ")}.`
+          : "";
+        this.rec.applyMsg =
+          `✓ Applied: global target → ${this.recTargetLabel(topTarget)}.${stageDetail} ` +
+          `Refresh the strategy view to see the updated plan.`;
+
       } catch (e) {
         this.rec.applyMsg = "Apply failed: " + e.message;
       } finally {
