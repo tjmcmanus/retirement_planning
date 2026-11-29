@@ -52,7 +52,8 @@ class Stage1Accumulation(BaseLifeStageStrategy):
         age_spouse: int,
         year: int,
         has_wages: bool,
-        has_ss: bool
+        has_ss: bool,
+        latest_retirement_year: Optional[int] = None
     ) -> bool:
         """
         Applies when employed with wages AND outside the Stage 2 prep window.
@@ -66,6 +67,7 @@ class Stage1Accumulation(BaseLifeStageStrategy):
             year: Current year
             has_wages: Whether there is wage income
             has_ss: Whether Social Security has started
+            latest_retirement_year: Override the config lookup (used in tests)
             
         Returns:
             True if this stage applies
@@ -76,35 +78,34 @@ class Stage1Accumulation(BaseLifeStageStrategy):
         # Yield to Stage 2 when within the 10-year prep window of the LAST
         # person to retire (household is not in prep mode until the final
         # earner is within the window).
-        try:
-            from config import get_config_manager
-            config_mgr = get_config_manager()
-            
-            # Get retirement years for both people
-            # Use None as default to detect if not configured
-            retirement_year_primary = config_mgr.get("personal_info", "person1_retirement_year", None)
-            retirement_year_spouse = config_mgr.get("personal_info", "person2_retirement_year", None)
-            
-            # If retirement years are not configured, stay in Stage 1
-            if retirement_year_primary is None and retirement_year_spouse is None:
-                return True
-            
-            # Use the latest retirement year (handle None values)
-            latest_retirement_year = max(
-                retirement_year_primary if retirement_year_primary is not None else year,
-                retirement_year_spouse if retirement_year_spouse is not None else year
-            )
-            years_to_retirement = latest_retirement_year - year
-
-            # Yield to Stage 2 when within the prep window OR in the retirement year itself
-            # (years_to_retirement == 0 means we are IN the retirement year — Stage 2 owns it)
-            if 0 <= years_to_retirement <= self.PREP_WINDOW_YEARS:
-                return False
+        if latest_retirement_year is None:
+            try:
+                from config import get_config_manager
+                config_mgr = get_config_manager()
                 
-        except Exception as e:
-            logger.warning(
-                f"Stage1.applies: config lookup failed ({e}), defaulting to Stage 1"
-            )
+                retirement_year_primary = config_mgr.get("personal_info", "person1_retirement_year", None)
+                retirement_year_spouse = config_mgr.get("personal_info", "person2_retirement_year", None)
+                
+                # If retirement years are not configured, stay in Stage 1
+                if retirement_year_primary is None and retirement_year_spouse is None:
+                    return True
+                
+                latest_retirement_year = max(
+                    retirement_year_primary if retirement_year_primary is not None else year,
+                    retirement_year_spouse if retirement_year_spouse is not None else year
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Stage1.applies: config lookup failed ({e}), defaulting to Stage 1"
+                )
+                return True
+
+        years_to_retirement = latest_retirement_year - year
+
+        # Yield to Stage 2 when within the prep window OR in the retirement year itself
+        # (years_to_retirement == 0 means we are IN the retirement year — Stage 2 owns it)
+        if 0 <= years_to_retirement <= self.PREP_WINDOW_YEARS:
+            return False
         
         return True
     

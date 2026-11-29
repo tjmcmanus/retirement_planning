@@ -562,6 +562,40 @@
                   </div>
                 </div>
 
+                <!-- IRMAA lookback warning (pre-Medicare years only) -->
+                <template x-if="decisions.data.summary.irmaa_lookback">
+                  <div class="f1040-note" style="background:#fffbeb;border-top:1px solid #fde68a;padding:.6rem 1rem;font-style:normal;">
+                    <div style="font-weight:600;color:#92400e;margin-bottom:.25rem;">
+                      ⚠ IRMAA Tier <span x-text="decisions.data.summary.irmaa_lookback.tier_number"></span>
+                      Lookback Alert — Medicare Starts
+                      <span x-text="decisions.data.summary.irmaa_lookback.medicare_year"></span>
+                    </div>
+                    <div style="font-size:.78rem;color:#78350f;line-height:1.5;">
+                      This year's MAGI of <strong x-text="fmt$(decisions.data.summary.irmaa_lookback.magi_tested)"></strong>
+                      will be used to set Medicare Part B &amp; D premiums in
+                      <span x-text="decisions.data.summary.irmaa_lookback.medicare_year"></span>
+                      (2-year lookback).
+                      It falls in <strong>IRMAA Tier <span x-text="decisions.data.summary.irmaa_lookback.tier_number"></span></strong>
+                      (<span x-text="fmt$(decisions.data.summary.irmaa_lookback.tier_lower)"></span>
+                      <template x-if="decisions.data.summary.irmaa_lookback.tier_upper">
+                        <span>– <span x-text="fmt$(decisions.data.summary.irmaa_lookback.tier_upper)"></span></span>
+                      </template>
+                      <template x-if="!decisions.data.summary.irmaa_lookback.tier_upper">
+                        <span>+</span>
+                      </template>),
+                      triggering an estimated surcharge of
+                      <strong x-text="fmt$(decisions.data.summary.irmaa_lookback.annual_surcharge) + '/yr'"></strong>
+                      (<span x-text="decisions.data.summary.irmaa_lookback.people.join(' &amp; ')"></span>).
+                    </div>
+                    <div style="font-size:.75rem;color:#92400e;margin-top:.3rem;">
+                      To avoid this surcharge, keep MAGI below
+                      <strong x-text="fmt$(decisions.data.summary.irmaa_lookback.threshold_to_avoid)"></strong>
+                      (IRMAA Tier 1 threshold).
+                      Consider reducing Roth conversions this year.
+                    </div>
+                  </div>
+                </template>
+
                 <template x-if="decisions.data.summary.magi > 0 && decisions.data.summary.magi !== decisions.data.summary.agi">
                   <div class="f1040-note">
                     MAGI (for IRMAA / ACA): <span x-text="fmt$(decisions.data.summary.magi)"></span>

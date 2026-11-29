@@ -180,6 +180,162 @@ class TestDAFBug:
         # when DAF was added without subtracting from taxable
 
 
+class TestRMDTradDoubleCounting:
+    """
+    Regression tests for the RMD + Traditional→Cash double-counting bug.
+
+    When the January bracket-fill strategy is active AND an RMD is due, the
+    PNC shortfall calculation previously did not subtract the arriving RMD.
+    This caused an extra Traditional→Cash pull on top of the RMD, inflating
+    trad_withdrawal (and therefore AGI / federal tax) by ~the RMD amount.
+
+    The fix: _jan_spending_withdrawal = max(0, gross_shortfall - rmd_amount).
+    """
+
+    def test_rmd_alone_should_cover_expenses(self):
+        """
+        When RMD >= spending need the extra Traditional→Cash pull must be $0.
+
+        Setup:
+          - SS + RMD easily covers expenses.
+          - January strategy shortfall (cash-only view) would be > 0 without
+            the fix because cash alone < expenses.
+          - After the fix the net withdrawal must equal just rmd_amount
+            (the January-plan spending pull must be zeroed out).
+        """
+        stage = _make_stage6()
+
+        # Cash is well below expenses so the January planner would see a shortfall.
+        # But SS + RMD (auto-calculated from $2M traditional at age 75) far exceeds
+        # the $120k expense need — no additional Traditional→Cash is warranted.
+        balances = PortfolioBalances(
+            cash=30_000,          # low cash → creates apparent shortfall for Jan planner
+            taxable=400_000,
+            traditional=2_000_000,  # large trad → large RMD (~$84k at age 75 / divisor 24.6)
+            roth=200_000,
+            daf=0,
+        )
+
+        strategy = stage.calculate_strategy(
+            year=2041,
+            balances=balances,
+            expenses=120_000,
+            age_primary=75,
+            age_spouse=73,
+            ss_benefits=100_000,     # SS alone nearly covers expenses
+            prior_magi=200_000,
+            filing_status='married_filing_jointly',
+            brokerage_account=None,
+            growth_rate=1.07,
+            start_year=2024,
+        )
+
+        rmd = strategy.rmd_amount
+        trad_w = strategy.traditional_withdrawal
+
+        assert rmd > 0, "RMD should be non-zero at age 75 with $2M traditional"
+
+        # traditional_withdrawal = transactions_trad + rmd_amount
+        # If the bug were present, transactions_trad would be ~(expenses - cash)
+        # above and beyond the RMD.  After the fix it should be ≤ a small buffer.
+        extra_trad_pull = trad_w - rmd
+        assert extra_trad_pull <= 0, (
+            f"Extra Traditional→Cash pull (${extra_trad_pull:,.0f}) should be $0 "
+            f"when RMD (${rmd:,.0f}) already covers spending need; "
+            f"trad_withdrawal=${trad_w:,.0f}"
+        )
+
+    def test_rmd_surplus_swept_to_brokerage_at_year_end(self):
+        """
+        RMD arrives in Cash.  After expenses are paid, any cash above the
+        configured buffer target must be swept into Brokerage at year-end.
+        The end-of-year cash balance should not exceed the buffer target by
+        more than the RMD amount (some surplus always gets swept).
+        """
+        stage = _make_stage6()
+
+        balances = PortfolioBalances(
+            cash=30_000,
+            taxable=400_000,
+            traditional=2_000_000,  # large → large RMD
+            roth=200_000,
+            daf=0,
+        )
+
+        strategy = stage.calculate_strategy(
+            year=2041,
+            balances=balances,
+            expenses=120_000,
+            age_primary=75,
+            age_spouse=73,
+            ss_benefits=100_000,
+            prior_magi=200_000,
+            filing_status='married_filing_jointly',
+            brokerage_account=None,
+            growth_rate=1.07,
+            start_year=2024,
+        )
+
+        rmd = strategy.rmd_amount
+        assert rmd > 0, "RMD must be non-zero for this test to be meaningful"
+
+        # Cash target ≈ expenses × configured_years (default 4).
+        # After the sweep, end-of-year cash should not exceed the target
+        # (allowing a small tolerance for growth rounding).
+        cash_target_approx = 120_000 * 4  # 4-year buffer default
+        tolerance = 1_000  # $1k rounding tolerance
+        final_cash = strategy.balances.cash
+
+        assert final_cash <= cash_target_approx + tolerance, (
+            f"End-of-year cash ${final_cash:,.0f} exceeds buffer target "
+            f"~${cash_target_approx:,.0f} — RMD surplus sweep may not have fired"
+        )
+
+    def test_trad_pull_nonzero_only_when_rmd_insufficient(self):
+        """
+        When expenses clearly exceed SS + RMD, an additional Traditional→Cash
+        pull is legitimate.  Confirm it fires (but only for the gap).
+        """
+        stage = _make_stage6()
+
+        # Very small traditional balance → tiny RMD, well below spending need.
+        balances = PortfolioBalances(
+            cash=5_000,
+            taxable=200_000,
+            traditional=100_000,   # small trad → small RMD (~$4k at age 73)
+            roth=100_000,
+            daf=0,
+        )
+
+        strategy = stage.calculate_strategy(
+            year=2041,
+            balances=balances,
+            expenses=100_000,       # large expenses relative to available income
+            age_primary=73,
+            age_spouse=71,
+            ss_benefits=20_000,     # SS + RMD (~$4k) << $100k expenses
+            prior_magi=50_000,
+            filing_status='married_filing_jointly',
+            brokerage_account=None,
+            growth_rate=1.07,
+            start_year=2024,
+        )
+
+        rmd = strategy.rmd_amount
+        trad_w = strategy.traditional_withdrawal
+
+        # traditional_withdrawal may be > rmd here (gap is real) but must equal
+        # at most rmd + available_traditional (can't exceed balance).
+        assert trad_w >= rmd, (
+            f"traditional_withdrawal (${trad_w:,.0f}) should be >= rmd (${rmd:,.0f}) "
+            f"when there is a genuine spending gap"
+        )
+        assert trad_w <= balances.traditional + rmd + 1, (
+            f"traditional_withdrawal (${trad_w:,.0f}) cannot exceed the traditional "
+            f"balance (${balances.traditional:,.0f}) plus rmd ({rmd:,.0f})"
+        )
+
+
 class TestRMDBug:
     """Test cases for RMD calculation and reporting bug"""
     

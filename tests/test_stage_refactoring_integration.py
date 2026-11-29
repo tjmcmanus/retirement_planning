@@ -55,12 +55,21 @@ class TestStageRefactoringIntegration:
     def test_stage1_applies(self):
         """Test Stage 1 applies logic."""
         stage = Stage1Accumulation()
-        
-        # Should apply when has wages
-        assert stage.applies(age_primary=45, age_spouse=43, year=2024, has_wages=True, has_ss=False)
-        
-        # Should not apply when no wages
-        assert not stage.applies(age_primary=65, age_spouse=63, year=2024, has_wages=False, has_ss=False)
+
+        # Retirement 20 years away → well outside the 10-year prep window
+        far_ret = 2044
+
+        # Should apply when has wages and outside the prep window
+        assert stage.applies(age_primary=45, age_spouse=43, year=2024, has_wages=True, has_ss=False,
+                             latest_retirement_year=far_ret)
+
+        # Should not apply when no wages (retirement year irrelevant)
+        assert not stage.applies(age_primary=65, age_spouse=63, year=2024, has_wages=False, has_ss=False,
+                                 latest_retirement_year=far_ret)
+
+        # Should yield to Stage 2 when inside the prep window (retirement 5 years away)
+        assert not stage.applies(age_primary=45, age_spouse=43, year=2024, has_wages=True, has_ss=False,
+                                 latest_retirement_year=2029)
     
     def test_stage1_calculate_strategy(self, tax_calculator, account_manager, sample_balances):
         """Test Stage 1 strategy calculation."""

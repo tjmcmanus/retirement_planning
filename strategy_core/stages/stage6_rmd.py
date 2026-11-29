@@ -244,17 +244,26 @@ class Stage6RMD(BaseLifeStageStrategy):
             filing_status=filing_status,
         )
         
-        # Extract spending withdrawal from January plan (shortfall only, no conversion)
+        # Extract spending withdrawal from January plan (shortfall only, no conversion).
+        # IMPORTANT: The RMD arrives directly in Cash this year — it eliminates the
+        # apparent spending shortfall before any additional Traditional→Cash pull is
+        # needed.  Only the need *in excess of* the RMD requires a separate pull;
+        # otherwise both the RMD and this withdrawal would inflate AGI and federal tax.
         _jan_spending_withdrawal = 0.0
         if _jan_plan is not None:
-            _jan_spending_withdrawal = _jan_plan['pnc_shortfall']
+            _gross_shortfall = _jan_plan['pnc_shortfall']
+            # Reduce the shortfall by the RMD arriving in Cash this year.
+            _jan_spending_withdrawal = max(0.0, _gross_shortfall - rmd_amount)
             self._log_decision(
                 strategy,
                 'tax_strategy',
                 'January Strategy - Spending Phase',
                 f'Traditional withdrawal for spending: ${_jan_spending_withdrawal:,.0f}',
-                f'PNC shortfall (spending + healthcare) requires Traditional withdrawal of ${_jan_spending_withdrawal:,.0f} '
-                f'to supplement existing cash.',
+                f'PNC gross shortfall ${_gross_shortfall:,.0f} reduced by RMD ${rmd_amount:,.0f} '
+                f'(RMD arrives in Cash and directly covers the spending need). '
+                f'Net Traditional→Cash needed: ${_jan_spending_withdrawal:,.0f}.',
+                gross_shortfall=_gross_shortfall,
+                rmd_offset=rmd_amount,
                 spending_withdrawal=_jan_spending_withdrawal,
             )
         
@@ -317,27 +326,24 @@ class Stage6RMD(BaseLifeStageStrategy):
         
 
         
-        # ── APPLY RMD BEFORE REBALANCING ──────────────────────────────────
-        # RMD must be added to Brokerage BEFORE rebalancing so it's available
-        # to satisfy withdrawal needs. Otherwise rebalancing depletes Brokerage
-        # before RMD funds arrive (timing issue).
+        # ── APPLY RMD TO CASH BEFORE REBALANCING ──────────────────────────
+        # RMD is a distribution from a Traditional account — it arrives as cash
+        # (a check or direct deposit).  Route it to the Cash account so it is
+        # immediately available to pay expenses and taxes.  Any amount left over
+        # after spending this year and next year's target buffer is swept to
+        # Brokerage at year-end (see "RMD surplus sweep" below).
         balances_after_rmd = balances_with_ss
         if rmd_amount > 0:
             balances_after_rmd = PortfolioBalances(
-                cash=balances_with_ss.cash,
-                taxable=balances_with_ss.taxable + rmd_amount,
+                cash=balances_with_ss.cash + rmd_amount,
+                taxable=balances_with_ss.taxable,
                 traditional=balances_with_ss.traditional - rmd_amount,
                 roth=balances_with_ss.roth,
                 daf=balances_with_ss.daf,
                 traditional_person1=balances_with_ss.traditional_person1,
                 traditional_person2=balances_with_ss.traditional_person2,
             )
-            
-            # Track RMD in brokerage account for cost basis
-            if brokerage_account is not None:
-                brokerage_account.add_transfer(year, rmd_amount, "RMD_zero_gain")
-            
-            logger.info(f"Year {year}: RMD ${rmd_amount:,.0f} moved to Brokerage (before rebalancing)")
+            logger.info(f"Year {year}: RMD ${rmd_amount:,.0f} moved to Cash (before rebalancing)")
         
         # Subtract DAF from brokerage before rebalancing (HIFO lot removal)
         balances_for_rebalance = balances_after_rmd
@@ -382,15 +388,17 @@ class Stage6RMD(BaseLifeStageStrategy):
         if rmd_amount > 0:
             self._log_decision(
                 strategy, 'rmd_decisions', 'Required Minimum Distribution',
-                f'${rmd_amount:,.0f} distributed from Traditional to Brokerage '
+                f'${rmd_amount:,.0f} distributed from Traditional to Cash '
                 f'(Person1: ${rmd_person1:,.0f}, Person2: ${rmd_person2:,.0f})',
                 f'RMD is mandatory — Person1 age {age_primary}, Person2 age {age_spouse}. '
-                f'Applied before rebalancing to fund withdrawal needs.',
+                f'Funds arrive in Cash to cover expenses and taxes. '
+                f'Any surplus above the configured cash buffer target is swept to '
+                f'Brokerage at year-end.',
                 rmd_amount=rmd_amount,
                 rmd_person1=rmd_person1,
                 rmd_person2=rmd_person2,
             )
-        
+
         # Apply growth
         new_balances = PortfolioBalances(
             cash=new_balances.cash,
@@ -402,6 +410,53 @@ class Stage6RMD(BaseLifeStageStrategy):
 
         # Deduct annual charitable grant from DAF (grants paid out each year)
         new_balances = self._deduct_daf_annual_grant(new_balances, year, start_year)
+
+        # ── RMD SURPLUS SWEEP: Cash → Brokerage at year-end ───────────────
+        # After spending, taxes, and growth, any cash above the configured
+        # buffer target is invested in Brokerage.  This avoids leaving idle
+        # RMD proceeds in a low-yield cash account.
+        _rmd_surplus_to_brokerage = 0.0
+        if rmd_amount > 0:
+            try:
+                from strategy import calculate_cash_buffer_targets
+                _cash_target, _ = calculate_cash_buffer_targets(expenses)
+            except Exception:
+                _cash_target = expenses * 2.0  # fallback: 2-year buffer
+            _rmd_surplus_to_brokerage = max(0.0, new_balances.cash - _cash_target)
+            if _rmd_surplus_to_brokerage > 0:
+                new_balances = PortfolioBalances(
+                    cash=new_balances.cash - _rmd_surplus_to_brokerage,
+                    taxable=new_balances.taxable + _rmd_surplus_to_brokerage,
+                    traditional=new_balances.traditional,
+                    roth=new_balances.roth,
+                    daf=new_balances.daf,
+                    traditional_person1=new_balances.traditional_person1,
+                    traditional_person2=new_balances.traditional_person2,
+                )
+                # Register the sweep as a zero-gain lot (no additional income event —
+                # the RMD was already taxed when it landed in Cash).
+                if brokerage_account is not None:
+                    brokerage_account.add_transfer(year, _rmd_surplus_to_brokerage, "RMD_surplus_zero_gain")
+                logger.info(
+                    f"Year {year}: RMD surplus ${_rmd_surplus_to_brokerage:,.0f} swept "
+                    f"Cash→Brokerage (cash above ${_cash_target:,.0f} target)"
+                )
+                self._log_decision(
+                    strategy, 'rmd_decisions', 'RMD Surplus Sweep',
+                    f'${_rmd_surplus_to_brokerage:,.0f} swept Cash→Brokerage',
+                    f'After paying expenses and taxes the cash balance exceeded the '
+                    f'configured buffer target (${_cash_target:,.0f}). '
+                    f'The surplus RMD proceeds are invested in Brokerage as a '
+                    f'zero-gain lot (no additional income event; RMD was already '
+                    f'taxed when distributed).',
+                    rmd_surplus=_rmd_surplus_to_brokerage,
+                    cash_target=_cash_target,
+                )
+            else:
+                logger.info(
+                    f"Year {year}: No RMD surplus to sweep — cash ${new_balances.cash:,.0f} "
+                    f"≤ target ${_cash_target:,.0f}"
+                )
 
         # ── FINAL TAX CALCULATION VIA AGICalculator ───────────────────────────
         # RMD is mandatory ordinary income — it counts as a traditional withdrawal

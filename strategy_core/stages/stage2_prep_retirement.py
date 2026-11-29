@@ -63,7 +63,8 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
         age_spouse: int,
         year: int,
         has_wages: bool,
-        has_ss: bool
+        has_ss: bool,
+        latest_retirement_year: Optional[int] = None
     ) -> bool:
         """
         Applies when employed AND within PREP_WINDOW_YEARS of the last retirement date.
@@ -77,6 +78,7 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
             year: Current year
             has_wages: Whether there is wage income
             has_ss: Whether Social Security has started
+            latest_retirement_year: Override the config lookup (used in tests)
             
         Returns:
             True if this stage applies
@@ -84,32 +86,30 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
         if not has_wages:
             return False
         
-        try:
-            from config import get_config_manager
-            config_mgr = get_config_manager()
-            
-            # Get retirement years for both people
-            # Use None as default to detect if not configured
-            retirement_year_primary = config_mgr.get("personal_info", "person1_retirement_year", None)
-            retirement_year_spouse = config_mgr.get("personal_info", "person2_retirement_year", None)
-            
-            # If retirement years are not configured, not in prep window
-            if retirement_year_primary is None and retirement_year_spouse is None:
+        if latest_retirement_year is None:
+            try:
+                from config import get_config_manager
+                config_mgr = get_config_manager()
+                
+                retirement_year_primary = config_mgr.get("personal_info", "person1_retirement_year", None)
+                retirement_year_spouse = config_mgr.get("personal_info", "person2_retirement_year", None)
+                
+                # If retirement years are not configured, not in prep window
+                if retirement_year_primary is None and retirement_year_spouse is None:
+                    return False
+                
+                latest_retirement_year = max(
+                    retirement_year_primary if retirement_year_primary is not None else year,
+                    retirement_year_spouse if retirement_year_spouse is not None else year
+                )
+            except Exception:
                 return False
-            
-            # Use the latest retirement year (handle None values)
-            latest_retirement_year = max(
-                retirement_year_primary if retirement_year_primary is not None else year,
-                retirement_year_spouse if retirement_year_spouse is not None else year
-            )
-            years_to_retirement = latest_retirement_year - year
 
-            # Include the retirement year itself (years_to_retirement == 0):
-            # the person works a partial year and contributions/taxes still apply.
-            return 0 <= years_to_retirement <= self.PREP_WINDOW_YEARS
+        years_to_retirement = latest_retirement_year - year
 
-        except Exception:
-            return False
+        # Include the retirement year itself (years_to_retirement == 0):
+        # the person works a partial year and contributions/taxes still apply.
+        return 0 <= years_to_retirement <= self.PREP_WINDOW_YEARS
     
     def calculate_strategy(
         self,

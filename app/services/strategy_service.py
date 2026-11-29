@@ -227,6 +227,91 @@ def decision_log(
     total_itemized = daf_deductible_val + salt
     using_itemized = total_itemized > std_deduction
 
+    # ── IRMAA lookback warning ──────────────────────────────────────────────
+    # IRMAA is based on MAGI from 2 years prior (the "lookback").  For pre-Medicare
+    # years where someone turns 65 within 1–2 years, warn if this year's MAGI will
+    # trigger an IRMAA surcharge when Medicare begins.
+    magi_val = amount("MAGI")
+    irmaa_lookback: dict | None = None
+    try:
+        age_str = str(row.get("Age", ""))
+        age1 = age2 = 0
+        if "/" in age_str:
+            parts = age_str.split("/")
+            age1 = int(parts[0].strip())
+            age2 = int(parts[1].strip()) if len(parts) > 1 else 0
+        elif age_str.strip().isdigit():
+            age1 = int(age_str.strip())
+
+        # Determine how many people will be on Medicare within the 2-year lookback
+        # window, and find the earliest Medicare-start year that uses this year's MAGI.
+        people_affected: list[dict] = []
+        for age, label in [(age1, "Person 1"), (age2, "Person 2")]:
+            if age <= 0:
+                continue
+            # They are already on Medicare (65+) — IRMAA is current-year, not lookback
+            if age >= 65:
+                continue
+            # Medicare starts at 65; they will start in (65 - age) years.
+            # IRMAA uses a 2-year lookback, so this year's MAGI affects premiums
+            # starting 2 years later.  Warn if they hit Medicare in years 1 or 2.
+            years_to_medicare = 65 - age
+            if 1 <= years_to_medicare <= 2:
+                medicare_year = year + years_to_medicare
+                people_affected.append({"label": label, "medicare_year": medicare_year})
+
+        if people_affected:
+            # Use the earliest Medicare-start year for the threshold lookup
+            medicare_year = min(p["medicare_year"] for p in people_affected)
+
+            from load_data import get_medicare_costs
+            irmaa_df = get_medicare_costs(medicare_year)
+            if irmaa_df.empty:
+                # Fall back to most recent available year
+                irmaa_df = get_medicare_costs(2026)
+
+            # Find which IRMAA tier this year's MAGI falls into.
+            # Tier numbers count only the surcharge tiers (lower > 0): Tier 1, 2 … 5.
+            irmaa_tier: dict | None = None
+            tier_number = 0
+            current_tier_number = 0
+            for _, tier_row in irmaa_df.sort_values("lower").iterrows():
+                lower = float(tier_row["lower"])
+                upper = float(tier_row["upper"])
+                if lower > 0:
+                    current_tier_number += 1
+                if magi_val > lower:
+                    irmaa_tier = {
+                        "lower": lower,
+                        "upper": upper,
+                        "part_b_monthly": float(tier_row.get("part_b_monthly", 0)),
+                        "part_d_irmaa_monthly": float(tier_row.get("part_d_irmaa_monthly", 0)),
+                    }
+                    tier_number = current_tier_number
+                # stop at the tier that contains the MAGI (tiers are sorted ascending)
+                if magi_val <= upper:
+                    break
+
+            if irmaa_tier and irmaa_tier["lower"] > 0:
+                # Both Part B and Part D IRMAA apply per person on Medicare
+                monthly_surcharge_per_person = (
+                    irmaa_tier["part_b_monthly"] - irmaa_df[irmaa_df["lower"] == 0]["part_b_monthly"].iloc[0]
+                    + irmaa_tier["part_d_irmaa_monthly"]
+                )
+                annual_surcharge = monthly_surcharge_per_person * 12 * len(people_affected)
+                irmaa_lookback = {
+                    "medicare_year": medicare_year,
+                    "magi_tested": magi_val,
+                    "tier_number": tier_number,
+                    "tier_lower": irmaa_tier["lower"],
+                    "tier_upper": irmaa_tier["upper"] if irmaa_tier["upper"] < 4_000_000 else None,
+                    "annual_surcharge": round(annual_surcharge),
+                    "people": [p["label"] for p in people_affected],
+                    "threshold_to_avoid": irmaa_tier["lower"],
+                }
+    except Exception:
+        pass  # lookback warning is advisory only — never crash the main response
+
     return {
         "year": int(year),
         "stage": str(row.get("Stage", "")),
@@ -243,7 +328,7 @@ def decision_log(
             "daf_carryforward_out": daf_carryforward_out,
             "has_daf_activity": has_daf_activity,
             "agi": agi_val,
-            "magi": amount("MAGI"),
+            "magi": magi_val,
             "federal_tax": amount("Federal Tax"),
             "state_tax": state_tax_val,
             "irmaa": amount("IRMAA Penalty"),
@@ -257,6 +342,7 @@ def decision_log(
             "salt": salt,
             "total_itemized": total_itemized,
             "using_itemized": using_itemized,
+            "irmaa_lookback": irmaa_lookback,
         },
         "groups": groups,
     }
