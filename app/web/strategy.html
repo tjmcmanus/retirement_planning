@@ -9,7 +9,7 @@
   <script defer src="/static/nav.js"></script>
   <script defer src="/vendor/plotly-2.35.2.min.js"></script>
   <script defer src="/vendor/tabulator-6.3.1.min.js"></script>
-  <script defer src="/static/strategy.js?v=20261129d"></script>
+  <script defer src="/static/strategy.js?v=20261130a"></script>
   <script defer src="/vendor/alpine-3.14.9.min.js"></script>
   <style>
     /* ── Tab bar ─────────────────────────────────────────────────── */
@@ -1143,10 +1143,21 @@
                     👁 Preview Plan (display only)
                   </button>
                   <button class="rec-apply-btn" type="button" @click="applyRecommendation()" :disabled="rec.applying">
-                    <span x-text="rec.applying ? 'Applying…' : '⚡ Apply to Config'"></span>
+                    <span x-text="rec.applying ? 'Applying…' : '⚡ Apply Annual Strategy'"></span>
+                  </button>
+                  <button class="rec-preview-btn" type="button"
+                          style="border-color:#dc2626;color:#dc2626;"
+                          @click="clearAnnualOverrides()"
+                          title="Remove saved annual overrides and return to the global default target">
+                    ✕ Clear Overrides
                   </button>
                   <span class="muted small" x-text="rec.applyMsg"></span>
                 </div>
+                <p class="muted small" style="margin-top:.4rem;">
+                  <strong>⚡ Apply Annual Strategy</strong> saves each year's recommended conversion rate to config.
+                  The live Strategy page will then use these rates year-by-year automatically.
+                  <strong>✕ Clear Overrides</strong> removes them and returns to your global default target.
+                </p>
 
                 <!-- Runner-up hint -->
                 <template x-if="rec.result.runner_up">

@@ -1118,16 +1118,19 @@ function strategyPage() {
     },
 
     /**
-     * Apply: write the winning strategy's per-stage conversion rates to config.
+     * Apply: write the full year-by-year conversion strategy to config.
      *
      * What gets written:
-     *   tax_strategy.roth_conversion_target   — the most-used target across all years
-     *   tax_strategy.stage_N_max_conversion_rate — per-stage rate derived from the
-     *       most-recommended target for years that belong to each stage (1–6)
+     *   tax_strategy.annual_conversion_overrides  — dict keyed by year, each entry
+     *       {"max_conversion_rate": 0.32, "target_label": "Fill 32% Bracket"}
+     *       The live strategy engine reads this dict and uses it year-by-year.
+     *   tax_strategy.roth_conversion_target       — the most-used target (global default
+     *       for years beyond the horizon or not covered by the override dict)
      *
      * What is NOT changed:
-     *   - withdrawal_sequence (user controls account draw order separately)
-     *   - Any other config keys
+     *   - withdrawal_sequence
+     *   - stage_N_max_conversion_rate  (annual overrides take precedence)
+     *   - Any other config section
      */
     async applyRecommendation() {
       if (!this.rec.result) return;
@@ -1137,57 +1140,39 @@ function strategyPage() {
         const plan = this.rec.result.yearly_plan;
         const SKIP = new Set(["balanced_current", "Current Plan Config", ""]);
 
-        // ── 1. Per-stage modal rate (most common recommended rate for each stage) ──
-        const stageRateMap = {
-          "Stage 1": [], "Stage 2": [], "Stage 3": [],
-          "Stage 4": [], "Stage 5": [], "Stage 6": [],
-        };
-        // Map target_id → rate pct integer
         const targetToPct = {
           none: 0, fill_0: 0, fill_10: 10, fill_12: 12, irmaa_1: 12,
           fill_22: 22, irmaa_2: 22, irmaa_3: 22, fill_24: 24, irmaa_4: 24,
           fill_32: 32, irmaa_5: 32, fill_35: 35, max: 37,
         };
+
+        // ── 1. Build year-by-year override dict ──────────────────────────────
+        const annualOverrides = {};
+        const freq = {};
         for (const row of plan) {
           const t = row.recommended_conversion_target;
           if (SKIP.has(t)) continue;
-          // Map stage name like "Stage 3: Early Retirement" → "Stage 3"
-          const stageKey = (row.stage || "").replace(/:.*/, "").trim();
-          if (stageRateMap[stageKey] !== undefined) {
-            const pct = targetToPct[t];
-            if (pct !== undefined) stageRateMap[stageKey].push(pct);
-          }
+          const pct = targetToPct[t];
+          if (pct === undefined) continue;
+          annualOverrides[String(row.year)] = {
+            max_conversion_rate: pct / 100,
+            target_label: this.recTargetLabel(t),
+          };
+          freq[t] = (freq[t] || 0) + 1;
         }
 
-        // ── 2. Global roth_conversion_target — most frequent across all years ──
-        const allTargets = plan.map(r => r.recommended_conversion_target).filter(t => !SKIP.has(t));
-        const freq = {};
-        allTargets.forEach(t => { freq[t] = (freq[t] || 0) + 1; });
+        // ── 2. Global fallback target (most common across all years) ─────────
         const topTarget = Object.entries(freq).sort((a,b) => b[1]-a[1])[0]?.[0] || "fill_22";
 
-        // ── 3. Build config changes ──
-        const taxStrategy = {};
-        if (topTarget) taxStrategy.roth_conversion_target = topTarget;
-
-        const stageLabels = { "Stage 1": 1, "Stage 2": 2, "Stage 3": 3,
-                               "Stage 4": 4, "Stage 5": 5, "Stage 6": 6 };
-        const stageChanges = [];
-        for (const [stageKey, rates] of Object.entries(stageRateMap)) {
-          if (!rates.length) continue;
-          // Modal rate for this stage
-          const rateFreq = {};
-          rates.forEach(r => { rateFreq[r] = (rateFreq[r] || 0) + 1; });
-          const modalRate = parseInt(Object.entries(rateFreq).sort((a,b)=>b[1]-a[1])[0][0]);
-          const stageNum = stageLabels[stageKey];
-          const configKey = `stage_${stageNum}_max_conversion_rate`;
-          taxStrategy[configKey] = modalRate;
-          stageChanges.push(`Stage ${stageNum}: ${modalRate}%`);
-        }
-
-        if (Object.keys(taxStrategy).length === 0) {
-          this.rec.applyMsg = "No config changes needed — plan already matches recommendation.";
+        if (!Object.keys(annualOverrides).length) {
+          this.rec.applyMsg = "No config changes to apply — all years are on the current plan.";
           return;
         }
+
+        const taxStrategy = {
+          roth_conversion_target: topTarget,
+          annual_conversion_overrides: annualOverrides,
+        };
 
         const r = await fetch("/api/config", {
           method: "PUT",
@@ -1200,17 +1185,48 @@ function strategyPage() {
         }
         this.config = (await r.json()).config;
 
-        const stageDetail = stageChanges.length
-          ? ` Per-stage rates: ${stageChanges.join(", ")}.`
-          : "";
+        // Build a compact year-range summary for the confirmation message
+        const years = Object.keys(annualOverrides).map(Number).sort((a,b) => a-b);
+        // Group consecutive years with same label
+        const groups = [];
+        let cur = null;
+        for (const yr of years) {
+          const lbl = annualOverrides[yr].target_label;
+          if (cur && cur.label === lbl && yr === cur.end + 1) {
+            cur.end = yr;
+          } else {
+            cur = { start: yr, end: yr, label: lbl };
+            groups.push(cur);
+          }
+        }
+        const summary = groups.map(g =>
+          g.start === g.end ? `${g.start}: ${g.label}` : `${g.start}–${g.end}: ${g.label}`
+        ).join(" · ");
+
         this.rec.applyMsg =
-          `✓ Applied: global target → ${this.recTargetLabel(topTarget)}.${stageDetail} ` +
-          `Refresh the strategy view to see the updated plan.`;
+          `✓ Annual strategy applied (${years.length} years): ${summary}. ` +
+          `Reload the strategy page to see the updated plan.`;
 
       } catch (e) {
         this.rec.applyMsg = "Apply failed: " + e.message;
       } finally {
         this.rec.applying = false;
+      }
+    },
+
+    /** Clear saved annual overrides from config (restore global default). */
+    async clearAnnualOverrides() {
+      try {
+        const r = await fetch("/api/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ changes: { tax_strategy: { annual_conversion_overrides: {} } } }),
+        });
+        if (!r.ok) throw new Error((await r.json().catch(()=>({}))).message || r.statusText);
+        this.config = (await r.json()).config;
+        this.rec.applyMsg = "✓ Annual overrides cleared. Strategy now uses the global default target.";
+      } catch (e) {
+        this.rec.applyMsg = "Clear failed: " + e.message;
       }
     },
 

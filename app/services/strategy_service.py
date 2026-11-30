@@ -78,6 +78,17 @@ def _build_strategy(start_year: int | None, end_year: int, _schema: int = _SCHEM
     rate = float(cfg.get("financial_assumptions", "expected_rate_of_return", 6) or 6) / 100
     _filing_status = str(cfg.get("tax_info", "filing_status", "married_filing_jointly") or "married_filing_jointly")
     _state = str(cfg.get("personal_info", "retirement_state", "FL") or "FL").upper()
+    # Build per-year strategy overrides from saved annual_conversion_overrides config.
+    # Schema: {"2029": {"max_conversion_rate": 0.24}, "2030": {"max_conversion_rate": 0.24}, ...}
+    _raw_overrides = cfg.get("tax_strategy", "annual_conversion_overrides", None) or {}
+    _per_year_overrides: dict[int, dict] | None = None
+    if isinstance(_raw_overrides, dict) and _raw_overrides:
+        _per_year_overrides = {
+            int(yr): {"max_conversion_rate": float(ov["max_conversion_rate"])}
+            for yr, ov in _raw_overrides.items()
+            if isinstance(ov, dict) and "max_conversion_rate" in ov
+        } or None
+
     strategy_df, balances_df = build_withdrawal_strategy_display(
         start_year=effective_start,
         end_year=end_year,
@@ -94,6 +105,7 @@ def _build_strategy(start_year: int | None, end_year: int, _schema: int = _SCHEM
         ss_claiming_age=int(cfg.get("social_security", "person1_ssi_age", 70) or 70),
         filing_status=_filing_status,
         state=_state,
+        per_year_strategy_overrides=_per_year_overrides,
     )
     cfg_snap = {
         "start_year": effective_start,
