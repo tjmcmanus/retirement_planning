@@ -141,6 +141,11 @@ DEFAULT_CONFIG = {
         # Optional [{"year": 2027, "amount": 200000}, ...]: extra Traditional → Brokerage
         # distributions (e.g. to seed Direct Indexing). Executed in Stages 1-7.
         "trad_prefund_schedule": [],
+        # Optional {"2026": {"max_conversion_rate": 0.32}, ...}: per-year Roth conversion
+        # rate overrides written by the Recommend My Strategy engine.
+        # When present, each year's rate takes precedence over both the global
+        # roth_conversion_target and the stage-specific max conversion rate.
+        "annual_conversion_overrides": {},
     },
     "charitable_giving": {
         "annual_charitable_giving": 0,

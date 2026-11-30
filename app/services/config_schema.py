@@ -536,12 +536,23 @@ def _check_table(spec: dict[str, Any], rows: Any) -> list[str]:
     return errs
 
 
+# Prefixes for config paths that are dynamically keyed (e.g. by year or account name)
+# and therefore cannot be pre-declared in DEFAULT_CONFIG.  These paths bypass the
+# "Unknown setting" check but still go through the type check when a prior value exists.
+_DYNAMIC_PATH_PREFIXES = (
+    "tax_strategy.annual_conversion_overrides.",
+)
+
+
 def validate_changes(changes: dict[str, Any], current: dict[str, Any], defaults: dict[str, Any]) -> list[dict[str, str]]:
     """Return ``[{"path", "message"}]``; empty means valid. ``current`` is the saved config."""
     errors: list[dict[str, str]] = []
     for path, value in flatten(changes).items():
         spec = FIELDS.get(path)
         if spec is None:
+            # Allow dynamically-keyed paths (e.g. annual_conversion_overrides.2026.max_conversion_rate)
+            if any(path.startswith(p) for p in _DYNAMIC_PATH_PREFIXES):
+                continue
             # Not editable in the form. Allow only keys that already exist (default or saved) with the same JSON type.
             if not (_exists(defaults, path) or _exists(current, path)):
                 errors.append({"path": path, "message": "Unknown setting"})

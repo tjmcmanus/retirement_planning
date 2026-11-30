@@ -701,29 +701,44 @@ def tax_analytics(
     def bcol(name: str) -> "pd.Series":
         return balances_df[name] if name in balances_df.columns else pd.Series(0.0, index=balances_df.index)
 
-    fed = col("Federal Tax").sum()
+    # Note: "Federal Tax" in strategy_df = federal_ordinary + ltcg + state (full total per stage logic).
+    # "State Tax" is stored separately but already baked into "Federal Tax".
+    fed = col("Federal Tax").sum()    # federal_ordinary + ltcg + state
     state = col("State Tax").sum()
     irmaa = col("IRMAA Penalty").sum()
     payroll = col("Wages→\nPayroll").sum()
-    total_income = (col("Wages") + col("SS Benefits") + col("Trad→\nCash") + col("Trad→\nBrok") +
-                    col("Roth→\nCash") + col("Brok→\nCash")).sum()
-    total_taxes = fed + state + irmaa + payroll
-    avg_eff_rate = (total_taxes / total_income * 100) if total_income > 0 else 0.0
+    ltcg_total = col("LTCG Tax").sum()
+    # True total = fed (which already includes state) + irmaa + payroll
+    total_taxes = fed + irmaa + payroll
 
     # Per-year breakdown for charts
     years_data = []
     for _, row in strategy_df.iterrows():
         agi = _val(row, "AGI")
-        year_taxes = _val(row, "Federal Tax") + _val(row, "State Tax") + _val(row, "IRMAA Penalty")
+        fed   = _val(row, "Federal Tax")   # = federal_ordinary + ltcg + state (full total)
+        state = _val(row, "State Tax")
+        ltcg  = _val(row, "LTCG Tax")
+        irm   = _val(row, "IRMAA Penalty")
+        fica  = _val(row, "Wages→\nPayroll")
+        federal_ordinary = fed - ltcg - state  # isolate federal ordinary only
         years_data.append({
-            "year":            int(row["Year"]),
-            "federal_tax":     _val(row, "Federal Tax"),
-            "state_tax":       _val(row, "State Tax"),
-            "irmaa":           _val(row, "IRMAA Penalty"),
-            "payroll":         _val(row, "Wages→\nPayroll"),
-            "agi":             agi,
-            "roth_conversion": _val(row, "Trad→\nRoth"),
-            "effective_rate":  (year_taxes / agi * 100) if agi > 0 else 0.0,
+            "year":               int(row["Year"]),
+            "federal_income_tax": max(0.0, federal_ordinary),
+            "federal_ltcg_tax":   ltcg,
+            "federal_tax":        fed,           # kept for rate calculations
+            "state_tax":          state,
+            "irmaa":              irm,
+            "payroll":            fica,
+            "agi":                agi,
+            "roth_conversion":    _val(row, "Trad→\nRoth"),
+            # Three rate lines (all / AGI).
+            # Note: fed = federal_ordinary + ltcg + state, so:
+            #   Fed+FICA          = federal_ordinary + ltcg + fica         = fed - state + fica
+            #   Fed+State         = federal_ordinary + ltcg + state        = fed  (already includes state)
+            #   Fed+State+IRMAA   = federal_ordinary + ltcg + state + irm  = fed + irm
+            "rate_fed_fica":        ((fed - state + fica) / agi * 100) if agi > 0 else 0.0,
+            "rate_fed_state":       (fed                  / agi * 100) if agi > 0 else 0.0,
+            "rate_fed_state_irmaa": ((fed + irm)          / agi * 100) if agi > 0 else 0.0,
             # Per-year income series (for stacked bar)
             "wages":           _val(row, "Wages"),
             "ss_benefits":     _val(row, "SS Benefits"),
@@ -732,6 +747,14 @@ def tax_analytics(
             "brok_cash":       _val(row, "Brok→\nCash"),
             "rmd":             _val(row, "RMD"),
         })
+
+    def _avg(key: str) -> float:
+        vals = [r[key] for r in years_data if r["agi"] > 0]
+        return sum(vals) / len(vals) if vals else 0.0
+
+    avg_fed_fica            = _avg("rate_fed_fica")
+    avg_fed_state           = _avg("rate_fed_state")
+    avg_fed_state_irmaa     = _avg("rate_fed_state_irmaa")
 
     # Income sources totals (for donut)
     income_sources = {
@@ -761,9 +784,10 @@ def tax_analytics(
             "total_state":        _jsonable(state),
             "total_irmaa":        _jsonable(irmaa),
             "total_payroll":      _jsonable(payroll),
-            "total_taxes":        _jsonable(total_taxes),
-            "total_income":       _jsonable(total_income),
-            "avg_effective_rate": _jsonable(avg_eff_rate),
+            "total_taxes":              _jsonable(total_taxes),
+            "avg_fed_fica":             _jsonable(avg_fed_fica),
+            "avg_fed_state":            _jsonable(avg_fed_state),
+            "avg_fed_state_irmaa":      _jsonable(avg_fed_state_irmaa),
             "ss_age":             cfg.get("person1_ss_age", 70),
             "max_roth_rate":      cfg.get("rate", 0.06) * 100,
             "rate_of_return":     cfg.get("rate", 0.06) * 100,

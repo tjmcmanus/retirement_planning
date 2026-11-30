@@ -9,7 +9,7 @@
   <script defer src="/static/nav.js"></script>
   <script defer src="/vendor/plotly-2.35.2.min.js"></script>
   <script defer src="/vendor/tabulator-6.3.1.min.js"></script>
-  <script defer src="/static/strategy.js?v=20261130a"></script>
+  <script defer src="/static/strategy.js?v=20261130d"></script>
   <script defer src="/vendor/alpine-3.14.9.min.js"></script>
   <style>
     /* ── Tab bar ─────────────────────────────────────────────────── */
@@ -34,6 +34,7 @@
     }
     .metric-card .label { font-size: .75rem; color: var(--muted); margin-bottom: .25rem; }
     .metric-card .value { font-size: 1.35rem; font-weight: 700; color: var(--text); }
+    .metric-card .sublabel { font-size: .7rem; color: var(--muted); margin-top: .2rem; }
 
     /* ── Timeline ────────────────────────────────────────────────── */
     .timeline-wrap {
@@ -340,6 +341,7 @@
               x-text="t.label"></button>
           </template>
         </div>
+
 
         <!-- ══════════════════════════════════════════════════════
              TAB 1 – Long-Term Plan
@@ -735,9 +737,17 @@
                   <span class="tax-strat-subtab" :class="taxStrategyViewMode === 'compared_to' ? 'active' : 'inactive'" @click="taxStrategyViewMode = 'compared_to'">Compared to</span>
                 </div>
               </div>
-              <div class="muted small">
-                <span x-show="taxStrategyViewMode === 'what_if'">Values shown in <strong>today's dollars</strong>.</span>
-                <span x-show="taxStrategyViewMode === 'compared_to'">Differences shown <strong>relative to plan baseline</strong> (⚑ Used in Plan).</span>
+              <div style="display:flex; align-items:center; gap:1rem; flex-wrap:wrap;">
+                <div class="muted small">
+                  <span x-show="taxStrategyViewMode === 'what_if'">Values shown in <strong>today's dollars</strong>.</span>
+                  <span x-show="taxStrategyViewMode === 'compared_to'">Differences shown <strong>relative to plan baseline</strong> (⚑ Used in Plan).</span>
+                </div>
+                <button class="rec-btn" @click="openRecModal()" :disabled="rec.loading" style="white-space:nowrap;">
+                  <span>✨</span>
+                  <span x-text="rec.loading ? 'Calculating…' : 'Recommend My Strategy'"></span>
+                </button>
+                <span class="muted small" x-show="rec.loading" style="font-size:.78rem;">Running projections…</span>
+                <span x-show="rec.error" style="font-size:.78rem;color:#dc2626;" x-text="rec.error"></span>
               </div>
             </div>
 
@@ -986,20 +996,6 @@
               <em>Total Net Legacy</em> = Projected ending portfolio balance after all lifetime taxes and distributions compounded forward. All values reflect today's dollars.
             </p>
 
-            <!-- ═══════════════════════════════════════════════════════════
-                 RECOMMEND MY STRATEGY ENGINE
-            ════════════════════════════════════════════════════════════ -->
-            <hr style="margin:2rem 0; border:none; border-top:1px solid var(--border);">
-
-            <div class="rec-btn-wrap">
-              <button class="rec-btn" @click="openRecModal()" :disabled="rec.loading">
-                <span>✨</span>
-                <span x-text="rec.loading ? 'Calculating…' : 'Recommend My Strategy'"></span>
-              </button>
-              <span class="muted small" x-show="rec.loading">Running 20-year projections for each strategy… this takes a few seconds.</span>
-              <span class="muted small" x-show="rec.error" style="color:#dc2626;" x-text="rec.error"></span>
-            </div>
-
             <!-- ── Goal Selector Modal ──────────────────────────────── -->
             <div class="rec-modal-overlay" x-show="rec.modalOpen" x-cloak @click.self="rec.modalOpen=false">
               <div class="rec-modal">
@@ -1011,8 +1007,6 @@
                     Current stage: <span x-text="rec.goals.current_stage"></span>
                   </span>
                 </p>
-
-                <!-- Goal cards -->
                 <div class="rec-goal-grid">
                   <template x-for="g in (rec.goals.goals || [])" :key="g.id">
                     <div class="rec-goal-card"
@@ -1023,14 +1017,11 @@
                     </div>
                   </template>
                 </div>
-
-                <!-- Horizon toggle -->
                 <div class="rec-horizon">
                   <label>Planning Horizon:</label>
                   <button type="button" :class="rec.horizonYears===5 ? 'active' : ''" @click="rec.horizonYears=5">5 Years</button>
                   <button type="button" :class="rec.horizonYears===20 ? 'active' : ''" @click="rec.horizonYears=20">20 Years</button>
                 </div>
-
                 <div class="rec-modal-actions">
                   <button class="rec-cancel" type="button" @click="rec.modalOpen=false">Cancel</button>
                   <button class="rec-run" type="button"
@@ -1055,8 +1046,6 @@
                        x-text="rec.result.improvement_pct > 0 ? '+' + rec.result.improvement_pct.toFixed(1) + '% vs current plan' : 'Current plan is optimal'">
                   </div>
                 </div>
-
-                <!-- Comparison metrics -->
                 <div class="rec-compare-row">
                   <div class="rec-compare-card">
                     <div class="label">Tax Savings vs Current Plan</div>
@@ -1078,32 +1067,20 @@
                          x-text="rec.result.summary.total_irmaa > 0 ? fmt$(rec.result.summary.total_irmaa) : '$0'"></div>
                   </div>
                 </div>
-
-                <!-- Projected balance chart: recommended vs baseline -->
                 <h4 style="margin:0 0 .5rem; font-size:.9rem;">📈 Projected Portfolio — Recommended vs Current Plan</h4>
                 <p class="muted small" style="margin-bottom:.5rem;">
-                  Chart shows the winning strategy applied uniformly. The year-by-year table below shows the per-year optimal target — use those targets as your annual conversion guide.
+                  Chart shows the winning strategy applied uniformly. The year-by-year table shows the per-year optimal target — use those as your annual conversion guide.
                 </p>
                 <div id="chart-rec-balances"></div>
-
-                <!-- Year-by-year plan table -->
                 <h4 style="margin:1.25rem 0 .5rem; font-size:.9rem;">📋 Year-by-Year Recommended Strategy</h4>
                 <div style="overflow-x:auto;">
                   <table class="rec-plan-table">
                     <thead>
                       <tr>
-                        <th>Year</th>
-                        <th>Age</th>
-                        <th>Stage</th>
-                        <th>Recommended Target</th>
-                        <th>Healthcare</th>
-                        <th class="r">Trad Dist</th>
-                        <th class="r">RMD</th>
-                        <th class="r">Roth Converted</th>
-                        <th class="r">Fed Tax</th>
-                        <th class="r">MAGI</th>
-                        <th class="r">IRMAA</th>
-                        <th>Reasoning</th>
+                        <th>Year</th><th>Age</th><th>Stage</th><th>Recommended Target</th>
+                        <th>Healthcare</th><th class="r">Trad Dist</th><th class="r">RMD</th>
+                        <th class="r">Roth Converted</th><th class="r">Fed Tax</th>
+                        <th class="r">MAGI</th><th class="r">IRMAA</th><th>Reasoning</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1114,16 +1091,10 @@
                           <td style="font-size:.74rem; color:#57606a;" x-text="row.stage.replace('Stage ','S').replace(':','')"></td>
                           <td>
                             <span x-text="recTargetLabel(row.recommended_conversion_target)"></span>
-                            <template x-if="row.irmaa_guard">
-                              <span class="guard-pill">IRMAA guard</span>
-                            </template>
-                            <template x-if="row.aca_guard">
-                              <span class="guard-pill" style="background:#fef3c7;color:#92400e;">ACA guard</span>
-                            </template>
+                            <template x-if="row.irmaa_guard"><span class="guard-pill">IRMAA guard</span></template>
+                            <template x-if="row.aca_guard"><span class="guard-pill" style="background:#fef3c7;color:#92400e;">ACA guard</span></template>
                           </td>
-                          <td>
-                            <span class="hc-badge" :class="'hc-' + row.healthcare_mode" x-text="row.healthcare_mode"></span>
-                          </td>
+                          <td><span class="hc-badge" :class="'hc-' + row.healthcare_mode" x-text="row.healthcare_mode"></span></td>
                           <td class="r" x-text="row.traditional_dist > 0 ? fmt$(row.traditional_dist) : '—'"></td>
                           <td class="r" x-text="row.rmd > 0 ? fmt$(row.rmd) : '—'"></td>
                           <td class="r" x-text="row.roth_converted > 0 ? fmt$(row.roth_converted) : '—'"></td>
@@ -1136,12 +1107,8 @@
                     </tbody>
                   </table>
                 </div>
-
-                <!-- Apply / Preview buttons -->
                 <div class="rec-apply-row">
-                  <button class="rec-preview-btn" type="button" @click="previewRecommendation()">
-                    👁 Preview Plan (display only)
-                  </button>
+                  <button class="rec-preview-btn" type="button" @click="previewRecommendation()">👁 Preview Plan (display only)</button>
                   <button class="rec-apply-btn" type="button" @click="applyRecommendation()" :disabled="rec.applying">
                     <span x-text="rec.applying ? 'Applying…' : '⚡ Apply Annual Strategy'"></span>
                   </button>
@@ -1154,12 +1121,9 @@
                   <span class="muted small" x-text="rec.applyMsg"></span>
                 </div>
                 <p class="muted small" style="margin-top:.4rem;">
-                  <strong>⚡ Apply Annual Strategy</strong> saves each year's recommended conversion rate to config.
-                  The live Strategy page will then use these rates year-by-year automatically.
+                  <strong>⚡ Apply Annual Strategy</strong> saves each year's recommended conversion rate to config and uses it on the Strategy page.
                   <strong>✕ Clear Overrides</strong> removes them and returns to your global default target.
                 </p>
-
-                <!-- Runner-up hint -->
                 <template x-if="rec.result.runner_up">
                   <p class="muted small" style="margin-top:.5rem;">
                     Runner-up: <strong x-text="recTargetLabel(rec.result.runner_up.target_id)"></strong>
@@ -1269,8 +1233,19 @@
                   <div class="value" x-text="'$' + tax.data.summary.total_taxes.toLocaleString('en-US',{maximumFractionDigits:0})"></div>
                 </div>
                 <div class="metric-card">
-                  <div class="label">Avg Effective Rate</div>
-                  <div class="value" x-text="tax.data.summary.avg_effective_rate.toFixed(1) + '%'"></div>
+                  <div class="label">Fed + FICA Rate</div>
+                  <div class="value" x-text="tax.data.summary.avg_fed_fica.toFixed(1) + '%'"></div>
+                  <div class="sublabel">Avg across plan years</div>
+                </div>
+                <div class="metric-card">
+                  <div class="label">Fed + State Rate</div>
+                  <div class="value" x-text="tax.data.summary.avg_fed_state.toFixed(1) + '%'"></div>
+                  <div class="sublabel">Avg across plan years</div>
+                </div>
+                <div class="metric-card">
+                  <div class="label">Fed + State + IRMAA</div>
+                  <div class="value" x-text="tax.data.summary.avg_fed_state_irmaa.toFixed(1) + '%'"></div>
+                  <div class="sublabel">Avg across plan years</div>
                 </div>
                 <div class="metric-card">
                   <div class="label">IRMAA Penalties</div>
@@ -1278,7 +1253,7 @@
                 </div>
                 <div class="metric-card">
                   <div class="label">Tax Efficiency Score</div>
-                  <div class="value" x-text="(100 - Math.min(tax.data.summary.avg_effective_rate, 100)).toFixed(0) + '/100'"></div>
+                  <div class="value" x-text="(100 - Math.min(tax.data.summary.avg_fed_state_irmaa, 100)).toFixed(0) + '/100'"></div>
                 </div>
               </div>
 

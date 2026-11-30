@@ -541,10 +541,11 @@ function strategyPage() {
       const burdenEl = document.getElementById("chart-tax-burden");
       if (burdenEl) {
         Plotly.newPlot(burdenEl, [
-          { type: "bar", name: "Federal Tax",  x: years, y: d.years.map(r => r.federal_tax),  marker: { color: "#ef4444" } },
-          { type: "bar", name: "State Tax",    x: years, y: d.years.map(r => r.state_tax),    marker: { color: "#f97316" } },
-          { type: "bar", name: "IRMAA",        x: years, y: d.years.map(r => r.irmaa),        marker: { color: "#a855f7" } },
-          { type: "bar", name: "Payroll FICA", x: years, y: d.years.map(r => r.payroll),      marker: { color: "#3b82f6" } },
+          { type: "bar", name: "Federal Income Tax", x: years, y: d.years.map(r => r.federal_income_tax), marker: { color: "#ef4444" } },
+          { type: "bar", name: "LT Capital Gains",   x: years, y: d.years.map(r => r.federal_ltcg_tax),   marker: { color: "#f59e0b" } },
+          { type: "bar", name: "State Tax",          x: years, y: d.years.map(r => r.state_tax),          marker: { color: "#f97316" } },
+          { type: "bar", name: "IRMAA",              x: years, y: d.years.map(r => r.irmaa),              marker: { color: "#a855f7" } },
+          { type: "bar", name: "Payroll FICA",       x: years, y: d.years.map(r => r.payroll),            marker: { color: "#3b82f6" } },
         ], {
           barmode: "stack", title: "Annual Tax Burden by Type",
           height: 380, yaxis: { tickformat: "$,.0f" }, xaxis: { title: "Year" },
@@ -616,15 +617,30 @@ function strategyPage() {
       // ── Effective Rates sub-tab ─────────────────────────────────
       const rateEl = document.getElementById("chart-tax-rates");
       if (rateEl) {
-        Plotly.newPlot(rateEl, [{
-          type: "scatter", mode: "lines+markers", name: "Effective Rate",
-          x: years, y: d.years.map(r => r.effective_rate),
-          line: { color: "#3b82d4", width: 2 },
-          hovertemplate: "Year %{x}<br>Rate: %{y:.1f}%<extra></extra>",
-        }], {
-          title: "Effective Tax Rate by Year", height: 320,
+        Plotly.newPlot(rateEl, [
+          {
+            type: "scatter", mode: "lines+markers", name: "Fed + FICA",
+            x: years, y: d.years.map(r => r.rate_fed_fica),
+            line: { color: "#ef4444", width: 2 },
+            hovertemplate: "Year %{x}<br>Fed + FICA: %{y:.1f}%<extra></extra>",
+          },
+          {
+            type: "scatter", mode: "lines+markers", name: "Fed + State",
+            x: years, y: d.years.map(r => r.rate_fed_state),
+            line: { color: "#f97316", width: 2, dash: "dot" },
+            hovertemplate: "Year %{x}<br>Fed + State: %{y:.1f}%<extra></extra>",
+          },
+          {
+            type: "scatter", mode: "lines+markers", name: "Fed + State + IRMAA",
+            x: years, y: d.years.map(r => r.rate_fed_state_irmaa),
+            line: { color: "#3b82d4", width: 2, dash: "dash" },
+            hovertemplate: "Year %{x}<br>Fed + State + IRMAA: %{y:.1f}%<extra></extra>",
+          },
+        ], {
+          title: "Effective Tax Rates by Year", height: 340,
           xaxis: { title: "Year" }, yaxis: { title: "Rate (%)", ticksuffix: "%" },
-          margin: { t: 50, l: 60, r: 10, b: 50 },
+          margin: { t: 50, l: 60, r: 10, b: 70 },
+          legend: { orientation: "h", y: -0.25 },
         }, { responsive: true, displaylogo: false });
         refitOnResize(rateEl, () => Plotly.Plots.resize(rateEl));
       }
@@ -637,8 +653,8 @@ function strategyPage() {
       const s = d.summary;
       if (s.total_irmaa > 0)
         ins.push(`💊 IRMAA Impact: ${fmt$(s.total_irmaa)} in Medicare surcharges. Consider managing MAGI to avoid IRMAA brackets.`);
-      if (s.avg_effective_rate > 20)
-        ins.push(`⚠️ High average effective tax rate (${s.avg_effective_rate.toFixed(1)}%). Review Roth conversion timing to spread tax burden.`);
+      if (s.avg_fed_state_irmaa > 20)
+        ins.push(`⚠️ High average effective tax rate (${s.avg_fed_state_irmaa.toFixed(1)}%). Review Roth conversion timing to spread tax burden.`);
       const lowIRMAA = d.years.filter(r => r.irmaa === 0 && r.roth_conversion < 10_000 && r.agi < 120_000);
       if (lowIRMAA.length > 0)
         ins.push(`💡 ${lowIRMAA.length} years with AGI < $120k and no IRMAA. Consider larger Roth conversions in these years.`);
