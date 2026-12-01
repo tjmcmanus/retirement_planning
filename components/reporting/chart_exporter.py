@@ -108,7 +108,7 @@ class ChartExporter:
             return output_path
             
         except Exception as e:
-            logger.error(f"Failed to export chart: {e}")
+            logger.warning(f"Chart export unavailable (kaleido/Chrome not installed): {e}")
             raise ValueError(f"Chart export failed: {e}")
     
     def _generate_cache_key(

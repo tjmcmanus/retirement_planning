@@ -477,8 +477,8 @@ class PDFGenerator:
                 logger.debug(f"Added chart: {title or 'Untitled'}")
             
         except Exception as e:
-            logger.error(f"Failed to add chart: {e}")
-            error_elem = Paragraph(f"[Chart could not be rendered: {e}]", self.styles['Normal'])
+            logger.warning(f"Chart skipped (export unavailable): {e}")
+            error_elem = Paragraph("[Chart not available — image export requires kaleido with Chrome]", self.styles['Normal'])
             
             # Handle pending elements even on error
             if hasattr(self, '_pending_keep_together') and self._pending_keep_together:

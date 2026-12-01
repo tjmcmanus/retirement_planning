@@ -14,7 +14,6 @@ from datetime import datetime
 import logging
 
 import pandas as pd
-import streamlit as st
 
 from .pdf_generator import PDFGenerator
 from .report_templates import ReportTemplate, get_template_manager
@@ -192,14 +191,7 @@ class ReportBuilder:
             if not detailed_df.empty and 'account_name' in detailed_df.columns:
                 logger.info(f"Loaded detailed portfolio data with {len(detailed_df)} holdings")
                 return detailed_df
-            
-            # Fallback to session state if available
-            if 'portfolio_df' in st.session_state:
-                df = st.session_state['portfolio_df']
-                logger.info(f"Session state portfolio columns: {df.columns.tolist()}")
-                if 'account_name' in df.columns:
-                    return df
-            
+
             logger.warning(f"Portfolio data does not contain account_name column. Columns: {detailed_df.columns.tolist() if not detailed_df.empty else 'none'}")
             return None
         except Exception as e:
@@ -311,20 +303,86 @@ class ReportBuilder:
             return None
     
     def _get_withdrawal_plan(self) -> Optional[pd.DataFrame]:
-        """Get withdrawal strategy projections."""
+        """Get withdrawal strategy projections as a display-ready DataFrame."""
         try:
-            # This would come from strategy module
-            # For now, return sample data
-            return None
+            from strategy import build_withdrawal_strategy_display
+            import datetime
+
+            current_year = datetime.date.today().year
+            strategy_df, _ = build_withdrawal_strategy_display(
+                start_year=current_year,
+                end_year=current_year + 24,
+            )
+
+            if strategy_df is None or strategy_df.empty:
+                return None
+
+            # Select the most useful columns for the PDF report table
+            display_cols = []
+            for col in ["Year", "Age", "Expenses", "Wages", "SS Benefits",
+                        "Trad→\nCash", "Roth→\nCash", "Brok→\nCash",
+                        "Federal Tax", "State Tax", "Ending Balance"]:
+                if col in strategy_df.columns:
+                    display_cols.append(col)
+
+            if not display_cols:
+                return None
+
+            result = strategy_df[display_cols].head(25).copy()
+
+            # Rename multi-line headers for PDF readability
+            result = result.rename(columns={
+                "Trad→\nCash": "Trad Withdrawal",
+                "Roth→\nCash": "Roth Withdrawal",
+                "Brok→\nCash": "Brok Withdrawal",
+            })
+
+            # Format dollar columns
+            dollar_cols = ["Expenses", "Wages", "SS Benefits", "Trad Withdrawal",
+                           "Roth Withdrawal", "Brok Withdrawal", "Federal Tax",
+                           "State Tax", "Ending Balance"]
+            for col in dollar_cols:
+                if col in result.columns:
+                    result[col] = result[col].apply(
+                        lambda x: f"${x:,.0f}" if pd.notna(x) and x != "" else ""
+                    )
+
+            return result
+
         except Exception as e:
             logger.warning(f"Could not load withdrawal plan: {e}")
             return None
-    
+
     def _get_income_sources(self) -> Optional[Dict[str, Any]]:
-        """Get income sources breakdown."""
+        """Get income sources breakdown by year from strategy."""
         try:
-            # This would come from strategy module
-            return None
+            from strategy import build_withdrawal_strategy_display
+            import datetime
+
+            current_year = datetime.date.today().year
+            strategy_df, _ = build_withdrawal_strategy_display(
+                start_year=current_year,
+                end_year=current_year + 24,
+            )
+
+            if strategy_df is None or strategy_df.empty:
+                return None
+
+            def _col(name: str) -> list:
+                return [float(v) if pd.notna(v) else 0.0
+                        for v in strategy_df[name]] if name in strategy_df.columns else []
+
+            years = [int(y) for y in strategy_df["Year"].tolist()]
+            return {
+                "years": years,
+                "wages": _col("Wages"),
+                "ss_benefits": _col("SS Benefits"),
+                "trad_withdrawal": _col("Trad→\nCash"),
+                "roth_withdrawal": _col("Roth→\nCash"),
+                "brok_withdrawal": _col("Brok→\nCash"),
+                "rmd": _col("RMD"),
+            }
+
         except Exception as e:
             logger.warning(f"Could not load income sources: {e}")
             return None
@@ -468,7 +526,7 @@ class ReportBuilder:
             logger.info(f"Getting current tax data from strategy for year {current_year}")
             strategy_df, _ = build_withdrawal_strategy_display(
                 start_year=current_year,
-                num_years=1  # Only need current year
+                end_year=current_year,  # Only need current year
             )
             
             if strategy_df is None or strategy_df.empty:
@@ -567,7 +625,7 @@ class ReportBuilder:
             # Run the actual strategy to get real Roth conversion data
             strategy_df, _ = build_withdrawal_strategy_display(
                 start_year=current_year,
-                num_years=10
+                end_year=current_year + 9,
             )
             
             if strategy_df is None or strategy_df.empty:
@@ -685,14 +743,13 @@ class ReportBuilder:
             return None
     
     def _get_monte_carlo_data(self) -> Optional[Dict[str, Any]]:
-        """Get Monte Carlo simulation results from saved file or session state."""
+        """Get Monte Carlo simulation results from saved file."""
         try:
             import json
-            import os
-            from pathlib import Path
-            
-            # Try to load from saved file first
-            mc_file = Path("data/monte_carlo_results.json")
+            import settings
+
+            # Load from saved file (written by monte_carlo_service.run_simulation_job)
+            mc_file = settings.data_path("data", "monte_carlo_results.json")
             if mc_file.exists():
                 try:
                     with open(mc_file, 'r') as f:
@@ -701,17 +758,10 @@ class ReportBuilder:
                     return mc_results
                 except Exception as e:
                     logger.warning(f"Could not load Monte Carlo results from file: {e}")
-            
-            # Fall back to session state if file doesn't exist
-            import streamlit as st
-            if 'mc_results' in st.session_state:
-                mc_results = st.session_state['mc_results']
-                logger.info("Loaded Monte Carlo results from session state")
-                return mc_results
-            
+
             logger.info("Monte Carlo results not found. Run Monte Carlo simulation first.")
             return None
-            
+
         except Exception as e:
             logger.warning(f"Could not load Monte Carlo data: {e}")
             return None
@@ -1496,7 +1546,7 @@ class ReportBuilder:
             # Run the actual strategy to get charitable giving data
             strategy_df, _ = build_withdrawal_strategy_display(
                 start_year=current_year,
-                num_years=10
+                end_year=current_year + 9,
             )
             
             if strategy_df is None or strategy_df.empty:
@@ -1634,7 +1684,7 @@ class ReportBuilder:
             # Run the actual strategy to get real tax projection data
             strategy_df, _ = build_withdrawal_strategy_display(
                 start_year=current_year,
-                num_years=10
+                end_year=current_year + 9,
             )
             
             if strategy_df is None or strategy_df.empty:

@@ -115,28 +115,47 @@ class ReportTemplateManager:
     and providing access to available templates.
     """
     
-    def __init__(self, templates_dir: str = "data/report_templates"):
+    # Default template directory is co-located with this module so it is
+    # always present in the image regardless of the data volume or CWD.
+    _DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+    def __init__(self, templates_dir: Path | str | None = None):
         """
         Initialize template manager.
-        
+
         Args:
-            templates_dir: Directory containing template JSON files
+            templates_dir: Directory containing template JSON files.
+                Defaults to ``components/reporting/templates/`` (shipped
+                with the code).  An absolute path is used as-is; a
+                relative path is resolved from the caller's CWD.
         """
-        self.templates_dir = Path(templates_dir)
+        if templates_dir is None:
+            self.templates_dir = self._DEFAULT_TEMPLATES_DIR
+        else:
+            raw = Path(templates_dir)
+            self.templates_dir = raw if raw.is_absolute() else Path.cwd() / raw
         self.templates: Dict[str, ReportTemplate] = {}
-        
-        # Create templates directory if it doesn't exist
-        self.templates_dir.mkdir(parents=True, exist_ok=True)
-        
+
+        # Templates are shipped with the code — do NOT try to create the
+        # directory (that would fail when /app is read-only in the container).
+        if not self.templates_dir.exists():
+            logger.warning(
+                "Report templates directory not found: %s", self.templates_dir
+            )
+
         # Load templates
         self.load_templates()
-        
+
         logger.info(f"ReportTemplateManager initialized with {len(self.templates)} templates")
     
     def load_templates(self):
         """Load all templates from the templates directory."""
         self.templates.clear()
-        
+
+        if not self.templates_dir.exists():
+            logger.warning("Templates directory missing, skipping load: %s", self.templates_dir)
+            return
+
         # Load JSON files
         for template_file in self.templates_dir.glob("*.json"):
             try:
@@ -324,6 +343,12 @@ def get_template_manager() -> ReportTemplateManager:
     if _template_manager_instance is None:
         _template_manager_instance = ReportTemplateManager()
     return _template_manager_instance
+
+
+def reset_template_manager() -> None:
+    """Force recreation of the singleton on next call (useful after path fixes or test teardown)."""
+    global _template_manager_instance
+    _template_manager_instance = None
 
 
 # Made with Bob

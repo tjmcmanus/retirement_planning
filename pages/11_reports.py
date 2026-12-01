@@ -210,8 +210,9 @@ with tab1:
         if not template:
             st.error("Please select a valid template")
         else:
-            # Create output directory
-            output_dir = Path("data/generated_reports")
+            # Create output directory (same path used by reports_service)
+            import settings as _settings
+            output_dir = _settings.data_path("generated_reports")
             output_dir.mkdir(parents=True, exist_ok=True)
             output_path = output_dir / filename
             
@@ -301,8 +302,9 @@ with tab2:
 with tab3:
     st.header("Report History")
     
-    # Check for generated reports
-    output_dir = Path("data/generated_reports")
+    # Check for generated reports (same path used by reports_service)
+    import settings as _settings
+    output_dir = _settings.data_path("generated_reports")
     
     if output_dir.exists():
         pdf_files = list(output_dir.glob("*.pdf"))

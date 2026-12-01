@@ -1326,3 +1326,36 @@ async def get_download_report(filename: str) -> Response:
 async def get_expense_healthcare_data() -> dict[str, Any]:
     """Extract structured data for the printable Expense & Healthcare report."""
     return await run_in_threadpool(reports_service.get_expense_healthcare_data)
+
+
+class ReportPreviewBody(BaseModel):
+    template_id: str = "comprehensive"
+    title: str | None = None
+    prepared_for: str | None = None
+    sections: dict[str, bool] = Field(default_factory=dict)
+
+
+@router.post("/reports/preview")
+async def post_report_preview(body: ReportPreviewBody) -> dict[str, Any]:
+    """Generate a lightweight HTML preview of the report section plan."""
+    return await run_in_threadpool(reports_service.generate_report_preview, body.model_dump())
+
+
+class ReportScheduleBody(BaseModel):
+    template_id: str = "comprehensive"
+    frequency: str = Field(default="monthly", pattern="^(weekly|monthly|quarterly|annually)$")
+    day_of_month: int = Field(default=1, ge=1, le=28)
+    recipients: list[str] = Field(default_factory=list)
+    enabled: bool = False
+
+
+@router.get("/reports/schedules")
+async def get_report_schedules() -> list[dict[str, Any]]:
+    """List all saved report schedules."""
+    return await run_in_threadpool(reports_service.list_schedules)
+
+
+@router.put("/reports/schedules")
+async def put_report_schedule(body: ReportScheduleBody) -> dict[str, Any]:
+    """Save or update a report schedule (upsert by template_id + frequency)."""
+    return await run_in_threadpool(reports_service.upsert_schedule, body.model_dump())

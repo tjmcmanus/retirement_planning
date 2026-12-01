@@ -4,7 +4,7 @@ function reportsPage() {
   return {
     activeTab: 'generate',
     templates: [],
-    selectedTemplateId: 'comprehensive_retirement_plan',
+    selectedTemplateId: 'comprehensive',
     currentTemplate: null,
     sectionSelections: {},
 
@@ -23,9 +23,27 @@ function reportsPage() {
 
     // History State
     historyList: [],
+    historySortBy: 'date_desc',  // 'date_desc' | 'date_asc' | 'name_asc'
 
     // Expense & Healthcare State
     expenseHcData: null,
+
+    // Schedule state
+    schedule: {
+      template_id: 'comprehensive',
+      frequency: 'monthly',
+      day_of_month: 1,
+      recipients: '',
+      enabled: false,
+    },
+    savedSchedules: [],
+    scheduleMsg: '',
+    scheduleSaving: false,
+
+    // Preview state
+    previewHtml: '',
+    showPreview: false,
+    previewLoading: false,
 
     // Feedback
     statusMsg: '',
@@ -34,6 +52,7 @@ function reportsPage() {
     async init() {
       await this.loadTemplates();
       await this.loadDefaultNames();
+      await this.loadSavedSchedules();
     },
 
     showStatus(msg) {
@@ -56,6 +75,19 @@ function reportsPage() {
     get enabledSectionsCount() {
       if (!this.currentTemplate || !this.currentTemplate.sections) return 0;
       return this.currentTemplate.sections.filter(s => this.sectionSelections[s.section_id] !== false).length;
+    },
+
+    get enabledSectionsList() {
+      if (!this.currentTemplate || !this.currentTemplate.sections) return [];
+      return this.currentTemplate.sections.filter(s => this.sectionSelections[s.section_id] !== false);
+    },
+
+    get sortedHistory() {
+      const list = [...this.historyList];
+      if (this.historySortBy === 'date_desc') return list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      if (this.historySortBy === 'date_asc')  return list.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      if (this.historySortBy === 'name_asc')  return list.sort((a, b) => a.filename.localeCompare(b.filename));
+      return list;
     },
 
     async loadTemplates() {
@@ -96,6 +128,8 @@ function reportsPage() {
     },
 
     async onTemplateChange() {
+      this.showPreview = false;
+      this.previewHtml = '';
       await this.loadTemplateDetails(this.selectedTemplateId);
     },
 
@@ -126,8 +160,9 @@ function reportsPage() {
 
       this.generating = true;
       this.generationProgress = 5;
-      this.generationMessage = 'Starting report generation...';
+      this.generationMessage = 'Submitting report job...';
       this.lastGeneratedFile = null;
+      this.showPreview = false;
 
       try {
         const payload = {
@@ -171,7 +206,7 @@ function reportsPage() {
             this.generating = false;
             this.generationProgress = 100;
             this.lastGeneratedFile = job.result;
-            this.showStatus('Report generated successfully!');
+            this.showStatus('✅ Report generated successfully!');
           } else if (job.status === 'failed') {
             this.generating = false;
             this.showError(job.error || 'Report generation failed');
@@ -185,6 +220,41 @@ function reportsPage() {
       };
       setTimeout(check, interval);
     },
+
+    // -------------------------------------------------------------------------
+    // Preview
+    // -------------------------------------------------------------------------
+
+    async loadPreview() {
+      if (!this.selectedTemplateId) return;
+      this.previewLoading = true;
+      this.showPreview = true;
+      try {
+        const payload = {
+          template_id: this.selectedTemplateId,
+          title: this.reportOptions.title,
+          prepared_for: this.reportOptions.prepared_for,
+          sections: this.sectionSelections,
+        };
+        const res = await fetch('/api/reports/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error('Preview generation failed');
+        const data = await res.json();
+        this.previewHtml = data.html || '';
+      } catch (e) {
+        this.showError(e.message || 'Error generating preview');
+        this.showPreview = false;
+      } finally {
+        this.previewLoading = false;
+      }
+    },
+
+    // -------------------------------------------------------------------------
+    // History
+    // -------------------------------------------------------------------------
 
     async loadHistory() {
       try {
@@ -220,6 +290,58 @@ function reportsPage() {
         this.showError(e.message || 'Error clearing reports');
       }
     },
+
+    // -------------------------------------------------------------------------
+    // Schedules
+    // -------------------------------------------------------------------------
+
+    async loadSavedSchedules() {
+      try {
+        const res = await fetch('/api/reports/schedules');
+        if (res.ok) {
+          this.savedSchedules = await res.json();
+          if (this.savedSchedules.length > 0) {
+            // Pre-fill form with the first saved schedule
+            const s = this.savedSchedules[0];
+            this.schedule.template_id  = s.template_id  || 'comprehensive';
+            this.schedule.frequency    = s.frequency    || 'monthly';
+            this.schedule.day_of_month = s.day_of_month || 1;
+            this.schedule.recipients   = (s.recipients  || []).join(', ');
+            this.schedule.enabled      = s.enabled      ?? false;
+          }
+        }
+      } catch (_) {}
+    },
+
+    async saveSchedule() {
+      this.scheduleSaving = true;
+      this.scheduleMsg = '';
+      try {
+        const payload = {
+          template_id:  this.schedule.template_id,
+          frequency:    this.schedule.frequency,
+          day_of_month: parseInt(this.schedule.day_of_month, 10) || 1,
+          recipients:   this.schedule.recipients.split(',').map(s => s.trim()).filter(Boolean),
+          enabled:      this.schedule.enabled,
+        };
+        const res = await fetch('/api/reports/schedules', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error('Failed to save schedule');
+        this.scheduleMsg = '✅ Schedule saved.';
+        await this.loadSavedSchedules();
+      } catch (e) {
+        this.scheduleMsg = '❌ ' + (e.message || 'Error saving schedule');
+      } finally {
+        this.scheduleSaving = false;
+      }
+    },
+
+    // -------------------------------------------------------------------------
+    // Expense & Healthcare
+    // -------------------------------------------------------------------------
 
     async loadExpenseHcData() {
       try {
