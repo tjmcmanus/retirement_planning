@@ -1069,176 +1069,331 @@ class ReportBuilder:
             return {}
     
     def _calculate_key_metrics(self, data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-        """Calculate key metrics for executive summary."""
+        """Calculate key metrics for executive summary using the same data as the dashboard."""
         metrics = {}
-        
-        # Net worth
-        if 'net_worth' in data and data['net_worth'] is not None:
-            nw = data['net_worth']
-            if not nw.empty:
-                current_nw = nw['total'].iloc[-1]
+
+        try:
+            from app.services.networth import dashboard_networth
+            nw_result = dashboard_networth()
+
+            if nw_result.get("ready"):
+                kpis = nw_result["kpis"]
+                current_nw = kpis["net_worth"]
+                mom_pct = kpis["month_over_month"]["percent"]
+                ytd_pct = kpis["year_to_date"]["percent"]
+                roll_pct = kpis["rolling_12_month"]["percent"]
+
                 metrics['net_worth'] = {
                     'name': 'Current Net Worth',
                     'value': f"${current_nw:,.0f}",
                     'status': '✓'
                 }
-        
-        # Add more metrics as data becomes available
+                metrics['mom_change'] = {
+                    'name': 'Month-over-Month',
+                    'value': f"{mom_pct:+.1f}%",
+                    'status': '▲' if mom_pct >= 0 else '▼'
+                }
+                metrics['ytd_gain'] = {
+                    'name': 'Year-to-Date Gain',
+                    'value': f"{ytd_pct:+.1f}%",
+                    'status': '▲' if ytd_pct >= 0 else '▼'
+                }
+                metrics['rolling_12m'] = {
+                    'name': '12-Month Rolling',
+                    'value': f"{roll_pct:+.1f}%",
+                    'status': '▲' if roll_pct >= 0 else '▼'
+                }
+
+                # Store raw value for findings use
+                data['_dashboard_nw'] = nw_result
+
+        except Exception as e:
+            logger.warning(f"Could not load dashboard net worth for metrics: {e}")
+            # Fallback: use raw portfolio data without real estate
+            if 'net_worth' in data and data['net_worth'] is not None:
+                nw = data['net_worth']
+                if not nw.empty:
+                    current_nw = float(nw['total'].iloc[-1])
+                    metrics['net_worth'] = {
+                        'name': 'Current Net Worth',
+                        'value': f"${current_nw:,.0f}",
+                        'status': '✓'
+                    }
+
+        # Monte Carlo readiness
+        mc = data.get('monte_carlo')
+        if mc and isinstance(mc, dict) and 'success_rate' in mc:
+            rate = mc['success_rate']
+            if isinstance(rate, float) and rate > 1:
+                rate = rate / 100
+            pct = rate * 100
+            if pct >= 85:
+                readiness_val, readiness_status = f"On Track ({pct:.0f}%)", '✓'
+            elif pct >= 70:
+                readiness_val, readiness_status = f"Needs Review ({pct:.0f}%)", '!'
+            else:
+                readiness_val, readiness_status = f"At Risk ({pct:.0f}%)", '✗'
+        else:
+            readiness_val, readiness_status = 'See Monte Carlo section', '—'
+
         metrics['retirement_readiness'] = {
             'name': 'Retirement Readiness',
-            'value': 'On Track',
-            'status': '✓'
+            'value': readiness_val,
+            'status': readiness_status
         }
-        
+
         return metrics
-    
+
     def _generate_key_findings(self, data: Dict[str, Any]) -> List[str]:
-        """Generate key findings based on data."""
+        """Generate key findings from real data — no hardcoded strings."""
         findings = []
-        
-        # Net worth trend
-        if 'net_worth' in data and data['net_worth'] is not None:
-            nw = data['net_worth']
-            if len(nw) >= 2:
-                current = nw['total'].iloc[-1]
-                previous = nw['total'].iloc[-2]
-                change = current - previous
-                
-                if change > 0:
-                    findings.append(f"Net worth increased by ${change:,.0f} this month")
-                else:
-                    findings.append(f"Net worth decreased by ${abs(change):,.0f} this month")
-        
-        # Add more findings as data becomes available
-        findings.append("Portfolio is well-diversified across asset classes")
-        findings.append("Tax-efficient withdrawal strategy is in place")
-        
+
+        # 1. Net worth trend (from dashboard data which includes real estate)
+        try:
+            nw_result = data.get('_dashboard_nw')
+            if nw_result and nw_result.get('ready'):
+                kpis = nw_result['kpis']
+                mom_amount = kpis['month_over_month']['amount']
+                mom_pct = kpis['month_over_month']['percent']
+                direction = "increased" if mom_amount >= 0 else "decreased"
+                findings.append(
+                    f"Net worth {direction} by ${abs(mom_amount):,.0f} ({mom_pct:+.1f}%) this month"
+                )
+                ytd = kpis['year_to_date']['amount']
+                ytd_pct = kpis['year_to_date']['percent']
+                findings.append(
+                    f"Year-to-date gain of ${ytd:,.0f} ({ytd_pct:+.1f}%)"
+                )
+            elif 'net_worth' in data and data['net_worth'] is not None:
+                nw = data['net_worth']
+                if len(nw) >= 2:
+                    change = float(nw['total'].iloc[-1]) - float(nw['total'].iloc[-2])
+                    direction = "increased" if change >= 0 else "decreased"
+                    findings.append(f"Net worth {direction} by ${abs(change):,.0f} this month")
+        except Exception as e:
+            logger.warning(f"Could not generate net worth finding: {e}")
+
+        # 2. Monte Carlo success rate
+        mc = data.get('monte_carlo')
+        if mc and isinstance(mc, dict) and 'success_rate' in mc:
+            try:
+                rate = mc['success_rate']
+                if isinstance(rate, float) and rate > 1:
+                    rate = rate / 100
+                findings.append(
+                    f"Monte Carlo simulation shows {rate * 100:.0f}% probability of portfolio surviving to plan age"
+                )
+            except Exception:
+                pass
+
+        # 3. Tax diversification
+        portfolio_df = data.get('portfolio')
+        if portfolio_df is not None and not portfolio_df.empty and 'account_type' in portfolio_df.columns:
+            try:
+                trad = float(portfolio_df[portfolio_df['account_type'] == 'Traditional']['market_value'].sum())
+                roth = float(portfolio_df[portfolio_df['account_type'] == 'Roth']['market_value'].sum())
+                total = trad + roth
+                if total > 0:
+                    roth_pct = roth / total * 100
+                    findings.append(
+                        f"Roth accounts represent {roth_pct:.0f}% of tax-advantaged assets"
+                    )
+            except Exception:
+                pass
+
+        # 4. Roth conversion opportunity from tax data
+        tax = data.get('current_tax')
+        if tax and isinstance(tax, dict):
+            try:
+                headroom = tax.get('roth_conversion_headroom', 0)
+                if headroom and float(headroom) > 1000:
+                    findings.append(
+                        f"${float(headroom):,.0f} available for Roth conversion within current tax bracket"
+                    )
+            except Exception:
+                pass
+
         return findings
     
     def _generate_recommendations(self, data: Dict[str, Any]) -> List[str]:
-        """Generate recommendations based on analysis."""
+        """Generate recommendations derived from real data — no hardcoded items."""
         recommendations = []
-        
-        recommendations.append("Continue current savings rate to maintain retirement readiness")
-        recommendations.append("Review Roth conversion opportunities annually")
-        recommendations.append("Rebalance portfolio quarterly to maintain target allocation")
-        
+
+        # 1. Roth conversion headroom from tax data
+        tax = data.get('current_tax')
+        if tax and isinstance(tax, dict):
+            headroom = tax.get('roth_conversion_headroom', 0)
+            try:
+                if float(headroom) > 1000:
+                    recommendations.append(
+                        f"Convert up to ${float(headroom):,.0f} to Roth this year to utilise remaining bracket headroom"
+                    )
+            except Exception:
+                pass
+
+        # 2. Rebalancing need
+        rebalance = data.get('rebalancing')
+        if rebalance is not None and isinstance(rebalance, pd.DataFrame) and not rebalance.empty:
+            if 'Difference' in rebalance.columns:
+                try:
+                    max_diff = float(rebalance['Difference'].abs().max())
+                    if max_diff > 5:
+                        recommendations.append(
+                            f"Rebalance portfolio — largest allocation drift is {max_diff:.1f}%"
+                        )
+                    else:
+                        recommendations.append(
+                            "Portfolio allocation is within target range; review again next quarter"
+                        )
+                except Exception:
+                    pass
+
+        # 3. Monte Carlo-driven withdrawal rate advice
+        mc = data.get('monte_carlo')
+        if mc and isinstance(mc, dict) and 'success_rate' in mc:
+            try:
+                rate = mc['success_rate']
+                if isinstance(rate, float) and rate > 1:
+                    rate /= 100
+                if rate < 0.70:
+                    recommendations.append(
+                        f"Monte Carlo success rate is {rate * 100:.0f}% — consider reducing withdrawal rate"
+                        " or delaying retirement"
+                    )
+                elif rate >= 0.90:
+                    recommendations.append(
+                        f"Monte Carlo success rate is strong at {rate * 100:.0f}%"
+                        " — maintain current withdrawal strategy"
+                    )
+            except Exception:
+                pass
+
+        # 4. SS claiming strategy
+        try:
+            from config import get_config_manager
+            cfg = get_config_manager()
+            p1_age = int(cfg.get("social_security", "person1_ssi_age", 0) or 0)
+            p1_ssi = float(cfg.get("social_security", "person1_ssi_amount", 0) or 0)
+            if p1_ssi > 0 and p1_age < 70:
+                recommendations.append(
+                    f"Delaying Social Security claim from age {p1_age} to 70 would increase benefit"
+                    " by approximately 8% per year"
+                )
+        except Exception:
+            pass
+
         return recommendations
     
     def _generate_action_items(self, data: Dict[str, Any]) -> List[str]:
-        """Generate action items based on readiness indicators and data analysis."""
+        """Generate action items from real config/portfolio data. No hardcoded items."""
         action_items = []
-        
+
         try:
             from config import get_config_manager
             import os
             import json
-            
+
             config = get_config_manager()
-            
-            # Check funding level
-            annual_expenses = config.get("financial_assumptions", "expected_annual_expenses", 50000)
-            target_portfolio = annual_expenses * 25.0
-            
-            portfolio_df = self._get_portfolio_data()
-            current_assets = 0.0
-            if portfolio_df is not None and not portfolio_df.empty and 'market_value' in portfolio_df.columns:
-                current_assets = portfolio_df['market_value'].sum()
-            
-            funding_pct = (current_assets / target_portfolio * 100) if target_portfolio > 0 else 0
-            
-            if funding_pct < 80:
-                action_items.append(f"⚠️ Portfolio funding at {funding_pct:.0f}% of target - Consider increasing savings rate")
-            elif funding_pct < 100:
-                action_items.append(f"📊 Portfolio funding at {funding_pct:.0f}% of target - On track, maintain current savings")
-            
-            # Check estate planning
-            if os.path.exists("estate_planning_data.json"):
-                with open("estate_planning_data.json") as ef:
+
+            # 1. Portfolio funding vs 25x target (uses dashboard net worth including real estate)
+            try:
+                from app.services.networth import dashboard_networth
+                nw_result = dashboard_networth()
+                if nw_result.get("ready"):
+                    current_nw = nw_result["kpis"]["net_worth"]
+                    annual_expenses = float(config.get("financial_assumptions", "expected_annual_expenses", 50000) or 50000)
+                    target_portfolio = annual_expenses * 25.0
+                    funding_pct = (current_nw / target_portfolio * 100) if target_portfolio > 0 else 0
+                    if funding_pct < 80:
+                        action_items.append(
+                            f"Portfolio funding at {funding_pct:.0f}% of {annual_expenses * 25 / 1_000_000:.1f}M target"
+                            f" (${current_nw:,.0f} / ${target_portfolio:,.0f}) - consider increasing savings rate"
+                        )
+                    elif funding_pct < 100:
+                        action_items.append(
+                            f"Portfolio funding at {funding_pct:.0f}% of target - on track, maintain current savings"
+                        )
+            except Exception:
+                pass
+
+            # 2. Estate planning gaps
+            estate_file = "estate_planning_data.json"
+            if os.path.exists(estate_file):
+                with open(estate_file) as ef:
                     estate_data = json.load(ef)
-                    assess = estate_data.get("assessment", {})
-                    
-                    if not assess.get("has_will", False):
-                        action_items.append("📝 Create or update will")
-                    if not assess.get("has_poa", False):
-                        action_items.append("📝 Establish power of attorney")
-                    if not assess.get("has_healthcare_directive", False):
-                        action_items.append("📝 Complete healthcare directive")
-                    if not assess.get("beneficiaries_current", False):
-                        action_items.append("📝 Review and update beneficiary designations")
+                assess = estate_data.get("assessment", {})
+                for flag, item in [
+                    ("has_will",                  "Create or update will"),
+                    ("has_poa",                   "Establish power of attorney"),
+                    ("has_healthcare_directive",  "Complete healthcare directive"),
+                    ("beneficiaries_current",     "Review and update beneficiary designations"),
+                ]:
+                    if not assess.get(flag, False):
+                        action_items.append(item)
             else:
-                action_items.append("📝 Complete estate planning assessment")
-            
-            # Check tax diversification
-            if portfolio_df is not None and not portfolio_df.empty:
-                if 'account_type' in portfolio_df.columns:
-                    trad_bal = portfolio_df[portfolio_df['account_type'] == 'Traditional']['market_value'].sum()
-                    roth_bal = portfolio_df[portfolio_df['account_type'] == 'Roth']['market_value'].sum()
-                    
-                    if trad_bal + roth_bal > 0:
-                        roth_ratio = (roth_bal / (roth_bal + trad_bal)) * 100
-                        
-                        if roth_ratio < 20:
-                            action_items.append("💰 Consider Roth conversions to improve tax diversification")
-                        elif roth_ratio > 60:
-                            action_items.append("💰 Review Roth conversion strategy - may be over-allocated")
-            
-            # Check Social Security planning
-            p1_ssi = config.get("social_security", "person1_ssi_amount", 0.0)
-            p2_ssi = config.get("social_security", "person2_ssi_amount", 0.0)
-            
+                action_items.append("Complete estate planning assessment")
+
+            # 3. Tax diversification
+            portfolio_df = self._get_portfolio_data()
+            if portfolio_df is not None and not portfolio_df.empty and 'account_type' in portfolio_df.columns:
+                trad_bal = float(portfolio_df[portfolio_df['account_type'] == 'Traditional']['market_value'].sum())
+                roth_bal = float(portfolio_df[portfolio_df['account_type'] == 'Roth']['market_value'].sum())
+                if trad_bal + roth_bal > 0:
+                    roth_pct = roth_bal / (trad_bal + roth_bal) * 100
+                    if roth_pct < 20:
+                        action_items.append(
+                            f"Roth ratio is {roth_pct:.0f}% - consider Roth conversions to improve tax diversification"
+                        )
+                    elif roth_pct > 60:
+                        action_items.append(
+                            f"Roth ratio is {roth_pct:.0f}% - review conversion strategy (may be over-allocated)"
+                        )
+
+            # 4. Social Security
+            p1_ssi = float(config.get("social_security", "person1_ssi_amount", 0) or 0)
+            p2_ssi = float(config.get("social_security", "person2_ssi_amount", 0) or 0)
+            is_single = config.get("personal_info", "is_single_person", False)
             if p1_ssi == 0 and p2_ssi == 0:
-                action_items.append("💵 Configure Social Security benefits in settings")
-            elif p1_ssi == 0 or p2_ssi == 0:
-                action_items.append("💵 Complete Social Security planning for both spouses")
-            
-            # Check healthcare coverage
+                action_items.append("Configure Social Security benefit amounts in Settings")
+            elif not is_single and (p1_ssi == 0 or p2_ssi == 0):
+                action_items.append("Complete Social Security planning for both spouses")
+
+            # 5. Healthcare coverage
             p1_preretire = config.get("healthcare", "person1_preretirement_coverage_type", "None")
             p2_preretire = config.get("healthcare", "person2_preretirement_coverage_type", "None")
-            p1_retire = config.get("healthcare", "person1_retirement_coverage_type", "None")
-            p2_retire = config.get("healthcare", "person2_retirement_coverage_type", "None")
-            
-            if p1_preretire == "None" or p2_preretire == "None":
-                action_items.append("🏥 Configure pre-retirement healthcare coverage")
-            if p1_retire == "None" or p2_retire == "None":
-                action_items.append("🏥 Plan retirement healthcare coverage (pre-Medicare)")
-            
-            # Check Medicare planning
+            p1_retire   = config.get("healthcare", "person1_retirement_coverage_type",    "None")
+            p2_retire   = config.get("healthcare", "person2_retirement_coverage_type",    "None")
+            if p1_preretire in (None, "None") or (not is_single and p2_preretire in (None, "None")):
+                action_items.append("Configure pre-retirement healthcare coverage in Settings")
+            if p1_retire in (None, "None") or (not is_single and p2_retire in (None, "None")):
+                action_items.append("Plan retirement healthcare coverage (pre-Medicare) in Settings")
+
+            # 6. Medicare guide review
             p1_reviewed = config.get("healthcare", "person1_reviewed_medicare_guide", False)
             p2_reviewed = config.get("healthcare", "person2_reviewed_medicare_guide", False)
-            
-            if not p1_reviewed or not p2_reviewed:
-                action_items.append("🏥 Review Medicare planning guide")
-            
-            # Check for rebalancing needs
+            if not p1_reviewed or (not is_single and not p2_reviewed):
+                action_items.append("Review Medicare planning guide in Advanced Strategies")
+
+            # 7. Rebalancing
             rebalance_data = self._get_rebalancing_analysis()
-            if rebalance_data and isinstance(rebalance_data, pd.DataFrame):
+            if rebalance_data is not None and isinstance(rebalance_data, pd.DataFrame):
                 if not rebalance_data.empty and 'Difference' in rebalance_data.columns:
-                    max_diff = rebalance_data['Difference'].abs().max()
+                    max_diff = float(rebalance_data['Difference'].abs().max())
                     if max_diff > 5:
-                        action_items.append(f"⚖️ Portfolio rebalancing recommended - up to {max_diff:.1f}% deviation detected")
-            
-            # Check for tax harvesting opportunities
+                        action_items.append(
+                            f"Portfolio rebalancing recommended - up to {max_diff:.1f}% drift detected"
+                        )
+
+            # 8. Tax-loss harvesting
             harvest_data = self._get_tax_harvesting_data()
             if harvest_data is not None and not harvest_data.empty:
-                action_items.append(f"💸 {len(harvest_data)} tax loss harvesting opportunities identified")
-            
-            # Always include these standard items
-            if not any("annual financial review" in item.lower() for item in action_items):
-                action_items.append("📅 Schedule annual financial review")
-            
-            if not any("insurance" in item.lower() for item in action_items):
-                action_items.append("🛡️ Review insurance coverage (life, disability, long-term care)")
-            
+                action_items.append(
+                    f"{len(harvest_data)} tax-loss harvesting opportunit{'y' if len(harvest_data) == 1 else 'ies'} identified"
+                )
+
         except Exception as e:
             logger.warning(f"Error generating action items: {e}")
-            # Fallback to basic action items
-            action_items = [
-                "📅 Schedule annual financial review",
-                "📝 Update beneficiary designations",
-                "🛡️ Review insurance coverage"
-            ]
-        
+
         return action_items
     
     def generate_report(

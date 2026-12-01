@@ -1533,158 +1533,228 @@ class AccountBreakdownRenderer(SectionRenderer):
 
 
 class MarketForecastLongTermRenderer(SectionRenderer):
-    """Render long-term market forecast."""
-    
+    """Render long-term market forecast using live dashboard data."""
+
     def render(self, pdf: PDFGenerator, data: Dict[str, Any]):
-        """Render long-term market forecast section."""
         pdf.add_section(self.title, "", level=1)
-        
-        # Outlook
-        pdf.add_section("Long-term market outlook (5-10 years)", "", level=2)
-        pdf.add_section("", "The long-term economic outlook remains constructive, supported by:", level=3)
-        pdf.add_bullet_list([
-            "Continued technological innovation and productivity gains",
-            "Demographic trends favoring growth in key markets",
-            "Central bank policies supporting economic stability",
-            "Structural shifts in global trade and supply chains"
-        ])
-        
-        # Expected Returns
-        pdf.add_section("Expected Returns (Annualized)", "", level=2)
-        pdf.add_bullet_list([
-            "U.S. Large Cap Equities: 7-9%",
-            "U.S. Small Cap Equities: 8-10%",
-            "International Developed: 6-8%",
-            "Emerging Markets: 8-11%",
-            "Investment Grade Bonds: 3-5%",
-            "High Yield Bonds: 5-7%"
-        ])
-        
-        # Key Risks
-        pdf.add_section("Key Risks", "", level=2)
-        pdf.add_bullet_list([
-            "Geopolitical tensions and policy uncertainty",
-            "Inflation persistence above target levels",
-            "Potential for economic slowdown or recession",
-            "Market valuation concerns in certain sectors"
-        ])
-        
-        # Add market indicators if available
-        if 'market_indicators' in data:
-            pdf.add_section("Market Indicators", "", level=2)
-            indicators = data['market_indicators']
-            if isinstance(indicators, pd.DataFrame):
-                pdf.add_table(indicators, title="Key Economic Indicators")
-        
+
+        try:
+            from app.services.dashboard import market_forecast
+            fc = market_forecast("longterm")
+        except Exception as e:
+            logger.warning(f"Could not load long-term market forecast: {e}")
+            fc = {"available": False, "message": str(e)}
+
+        if not fc.get("available"):
+            msg = fc.get("message", "Market forecast data is currently unavailable.")
+            pdf.add_section("", msg, level=3)
+            logger.debug("Rendered long-term market forecast (unavailable)")
+            return
+
+        # Headline condition
+        condition_label = fc.get("condition_label", "")
+        pdf.add_section("Current Market Regime", "", level=2)
+        pdf.add_section("", f"Condition: {condition_label}", level=3)
+
+        # Guidance text from live EMA analysis
+        guidance = fc.get("guidance", {})
+        guidance_text = guidance.get("text", "")
+        if guidance_text:
+            pdf.add_section(fc.get("guidance_title", "Strategic Guidance"), guidance_text, level=2)
+
+        # Quantitative detail
+        detail = fc.get("detail", {})
+        if detail:
+            as_of = detail.get("updated", "")
+            pdf.add_section("Technical Detail", "", level=2)
+            detail_bullets = []
+            if detail.get("price"):
+                detail_bullets.append(f"S&P 500 (SPY): ${detail['price']:.2f}")
+            if detail.get("short_ema") and detail.get("long_ema"):
+                detail_bullets.append(
+                    f"{detail.get('short_label', '8-Month')} EMA: ${detail['short_ema']:.2f}  |  "
+                    f"{detail.get('long_label', '18-Month')} EMA: ${detail['long_ema']:.2f}"
+                )
+            if detail.get("short_trend") and detail.get("long_trend"):
+                detail_bullets.append(
+                    f"Short trend: {detail['short_trend']}  |  Long trend: {detail['long_trend']}"
+                )
+            if detail.get("count") is not None:
+                detail_bullets.append(
+                    f"{detail.get('count_label', 'Months in Trend')}: {detail['count']}"
+                )
+            if detail.get("confidence"):
+                detail_bullets.append(f"Signal confidence: {detail['confidence']:.0f}%")
+            if as_of:
+                detail_bullets.append(f"Data as of: {as_of}")
+            if detail_bullets:
+                pdf.add_bullet_list(detail_bullets)
+
+        # Strategic adjustment
+        adjustment = fc.get("adjustment", "")
+        if adjustment:
+            pdf.add_section("Strategic Adjustment", adjustment, level=2)
+
         logger.debug("Rendered long-term market forecast")
 
 
 class MarketForecastIntermediateRenderer(SectionRenderer):
-    """Render intermediate-term market forecast."""
-    
+    """Render intermediate-term market forecast using live dashboard data."""
+
     def render(self, pdf: PDFGenerator, data: Dict[str, Any]):
-        """Render intermediate-term market forecast section."""
         pdf.add_section(self.title, "", level=1)
-        
-        # Outlook
-        pdf.add_section("Intermediate-term market outlook (6-18 months)", "", level=2)
-        pdf.add_section("", "Near-term market conditions suggest:", level=3)
-        pdf.add_bullet_list([
-            "Moderate economic growth with potential headwinds",
-            "Continued volatility as markets digest policy changes",
-            "Sector rotation opportunities as economic cycle evolves",
-            "Interest rate environment stabilizing at higher levels"
-        ])
-        
-        # Technical Indicators
-        pdf.add_section("Technical Indicators", "", level=2)
-        pdf.add_bullet_list([
-            "Market breadth showing mixed signals",
-            "Momentum indicators suggest consolidation phase",
-            "Volatility levels elevated but declining from peaks",
-            "Sentiment indicators showing cautious optimism"
-        ])
-        
-        # Recommended Positioning
-        pdf.add_section("Recommended Positioning", "", level=2)
-        pdf.add_bullet_list([
-            "Maintain diversified exposure across asset classes",
-            "Consider defensive sectors for stability",
-            "Opportunistic additions in quality growth names",
-            "Monitor fixed income duration given rate environment"
-        ])
-        
+
+        try:
+            from app.services.dashboard import market_forecast
+            fc = market_forecast("intermediate")
+        except Exception as e:
+            logger.warning(f"Could not load intermediate-term market forecast: {e}")
+            fc = {"available": False, "message": str(e)}
+
+        if not fc.get("available"):
+            msg = fc.get("message", "Market forecast data is currently unavailable.")
+            pdf.add_section("", msg, level=3)
+            logger.debug("Rendered intermediate-term market forecast (unavailable)")
+            return
+
+        # Headline condition
+        condition_label = fc.get("condition_label", "")
+        pdf.add_section("Current Market Phase", "", level=2)
+        pdf.add_section("", f"Condition: {condition_label}", level=3)
+
+        # Guidance text
+        guidance = fc.get("guidance", {})
+        guidance_text = guidance.get("text", "")
+        if guidance_text:
+            pdf.add_section(fc.get("guidance_title", "Tactical Guidance"), guidance_text, level=2)
+
+        # Quantitative detail
+        detail = fc.get("detail", {})
+        if detail:
+            as_of = detail.get("updated", "")
+            pdf.add_section("Technical Detail", "", level=2)
+            detail_bullets = []
+            if detail.get("price"):
+                detail_bullets.append(f"S&P 500 (SPY): ${detail['price']:.2f}")
+            if detail.get("short_ema") and detail.get("long_ema"):
+                detail_bullets.append(
+                    f"{detail.get('short_label', '10-Week')} MA: ${detail['short_ema']:.2f}  |  "
+                    f"{detail.get('long_label', '50-Week')} MA: ${detail['long_ema']:.2f}"
+                )
+            if detail.get("short_trend") and detail.get("long_trend"):
+                detail_bullets.append(
+                    f"Short trend: {detail['short_trend']}  |  Long trend: {detail['long_trend']}"
+                )
+            if detail.get("count") is not None:
+                detail_bullets.append(
+                    f"{detail.get('count_label', 'Weeks in Trend')}: {detail['count']}"
+                )
+            if detail.get("confidence"):
+                detail_bullets.append(f"Signal confidence: {detail['confidence']:.0f}%")
+            if as_of:
+                detail_bullets.append(f"Data as of: {as_of}")
+            if detail_bullets:
+                pdf.add_bullet_list(detail_bullets)
+
+        # Tactical adjustment
+        adjustment = fc.get("adjustment", "")
+        if adjustment:
+            pdf.add_section("Tactical Adjustment", adjustment, level=2)
+
         logger.debug("Rendered intermediate-term market forecast")
 
 
 class MarketStressIndicatorRenderer(SectionRenderer):
-    """Render market stress indicators."""
-    
+    """Render market stress indicator using live dashboard data."""
+
     def render(self, pdf: PDFGenerator, data: Dict[str, Any]):
-        """Render market stress indicators section."""
         pdf.add_section(self.title, "", level=1)
-        
-        # Stress level
-        if 'market_stress' in data:
-            stress_data = data['market_stress']
-            stress_level = stress_data.get('level', 'Unknown')
-            
-            pdf.add_section("Current Stress Level", "", level=2)
-            pdf.add_section("", f"Market Stress Level: {stress_level}", level=3)
-            
-            interpretation = {
-                'Low': 'Markets are operating normally with low volatility.',
-                'Moderate': 'Some elevated volatility but within normal ranges.',
-                'Elevated': 'Increased market stress requiring attention.',
-                'High': 'Significant market stress - consider defensive positioning.'
-            }
-            
-            if stress_level in interpretation:
-                pdf.add_section("", interpretation[stress_level], level=3)
-        
-        # Volatility metrics
-        pdf.add_section("Understanding Stress Indicators", "", level=2)
-        pdf.add_section("", "Key Stress Indicators:", level=3)
-        pdf.add_bullet_list([
-            "VIX (Volatility Index): Measures expected market volatility",
-            "Credit Spreads: Indicates credit market stress",
-            "Correlation: Shows asset class relationships",
-            "Liquidity Metrics: Measures market depth and efficiency"
-        ])
-        
-        pdf.add_section("", "These indicators help assess overall market health and potential risks to portfolio performance.", level=3)
-        
-        logger.debug("Rendered market stress indicators")
+
+        try:
+            from app.services.dashboard import market_stress
+            stress = market_stress()
+        except Exception as e:
+            logger.warning(f"Could not load market stress data: {e}")
+            stress = {"available": False, "message": str(e)}
+
+        if not stress.get("available"):
+            msg = stress.get("message", "Market stress data is currently unavailable.")
+            pdf.add_section("", msg, level=3)
+            logger.debug("Rendered market stress indicator (unavailable)")
+            return
+
+        # Headline
+        stress_index = stress.get("stress_index", 0)
+        status = stress.get("status", "NORMAL")
+        regime = stress.get("regime", "")
+        as_of = stress.get("as_of", "")
+
+        pdf.add_section("Current Stress Level", "", level=2)
+        headline = f"Stress Index: {stress_index:.1f} / 100  —  {status}"
+        if regime:
+            headline += f"  ({regime})"
+        pdf.add_section("", headline, level=3)
+        if as_of:
+            pdf.add_section("", f"As of: {as_of}", level=3)
+
+        # Sensor breakdown
+        breakdown = stress.get("breakdown", {})
+        sensor_count = stress.get("sensor_count", 0)
+        if breakdown and sensor_count:
+            pdf.add_section("Sensor Breakdown", "", level=2)
+            breakdown_bullets = []
+            for label, key in [("Severe", "severe"), ("Elevated", "elevated"),
+                                ("Rising", "rising"), ("Neutral", "neutral"), ("Stable", "stable")]:
+                count = breakdown.get(key, 0)
+                if count:
+                    breakdown_bullets.append(f"{label}: {count} of {sensor_count} sensors")
+            if breakdown_bullets:
+                pdf.add_bullet_list(breakdown_bullets)
+
+        # Recommended actions
+        action = stress.get("action", {})
+        if action:
+            pdf.add_section(action.get("heading", "Recommended Actions"), "", level=2)
+            bullets = action.get("bullets", [])
+            if bullets:
+                pdf.add_bullet_list(bullets)
+            footer = action.get("footer", "")
+            if footer:
+                pdf.add_section("", footer, level=3)
+
+        logger.debug("Rendered market stress indicator")
 
 
 class PerformanceAttributionRenderer(SectionRenderer):
     """Render performance attribution analysis."""
-    
+
+    _PCT_COLS = {"Return", "Benchmark", "Alpha", "Volatility", "Max Drawdown"}
+    _2DP_COLS = {"Sharpe"}
+
     def render(self, pdf: PDFGenerator, data: Dict[str, Any]):
         """Render performance attribution section."""
         pdf.add_section(self.title, "", level=1)
-        
-        # Returns by account
+
+        # Returns by period — formatted table
         if self.config.get('include_returns_by_account') and 'performance' in data:
-            pdf.add_section("Returns by Account", "", level=2)
-            
+            pdf.add_section("Returns by Period", "", level=2)
+
             perf_data = data['performance']
-            if isinstance(perf_data, pd.DataFrame):
-                pdf.add_table(perf_data, title="Account Performance")
-        
-        # Contribution analysis
-        if self.config.get('include_contribution_analysis'):
-            pdf.add_section("Contribution Analysis", "", level=2)
-            
-            pdf.add_section("", "Performance contribution shows which accounts and asset classes contributed most to overall portfolio returns.", level=3)
-            pdf.add_section("", "This analysis helps identify:", level=3)
-            pdf.add_bullet_list([
-                "Top performing accounts",
-                "Asset classes driving returns",
-                "Areas needing attention",
-                "Rebalancing opportunities"
-            ])
-        
+            if isinstance(perf_data, pd.DataFrame) and not perf_data.empty:
+                display = perf_data.copy()
+                for col in display.columns:
+                    if col in self._PCT_COLS:
+                        display[col] = display[col].apply(
+                            lambda v: f"{float(v):+.2f}%" if pd.notna(v) else ""
+                        )
+                    elif col in self._2DP_COLS:
+                        display[col] = display[col].apply(
+                            lambda v: f"{float(v):.2f}" if pd.notna(v) else ""
+                        )
+                # Drop the verbose benchmark name column if present — already shown in header
+                display = display.drop(columns=["Benchmark Name"], errors="ignore")
+                pdf.add_table(display, title="Portfolio Performance vs Benchmark")
+
         logger.debug("Rendered performance attribution")
 
 
