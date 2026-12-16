@@ -64,6 +64,9 @@ fi
 case "$CMD" in
     up|rebuild|restart)
         if [ "$CMD" = "rebuild" ]; then
+            # Free unused container images/volumes before rebuilding to avoid "no space left on device" errors.
+            echo "Pruning unused container data to free disk space..."
+            "$RUNTIME" system prune -af --volumes || true
             "${COMPOSE[@]}" build --no-cache
         fi
         # --force-recreate on rebuild so a new image replaces the running container
