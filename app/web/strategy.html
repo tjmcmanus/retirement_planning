@@ -452,7 +452,12 @@
                   <template x-if="decisions.data.summary.brok_to_cash > 0">
                     <div class="f1040-row">
                       <div class="label">Brokerage → Cash
-                        <span class="f1040-badge badge-partial">LTCG rates apply</span>
+                        <template x-if="decisions.data.summary.ltcg_harvested > 0">
+                          <span class="f1040-badge badge-partial">LTCG rates apply</span>
+                        </template>
+                        <template x-if="decisions.data.summary.ltcg_harvested === 0">
+                          <span class="f1040-badge badge-exempt">Cost basis return (tax-free)</span>
+                        </template>
                       </div>
                       <div class="amount" x-text="fmt$(decisions.data.summary.brok_to_cash)"></div>
                     </div>
@@ -462,6 +467,12 @@
                     <div class="f1040-row">
                       <div class="label indent">└ Long-Term Capital Gains harvested</div>
                       <div class="amount" x-text="fmt$(decisions.data.summary.ltcg_harvested)"></div>
+                    </div>
+                  </template>
+                  <template x-if="decisions.data.summary.brok_to_cash > 0 && decisions.data.summary.ltcg_harvested === 0">
+                    <div class="f1040-row">
+                      <div class="label indent" style="color:var(--muted)">└ Entire withdrawal is return of cost basis — not taxable income</div>
+                      <div class="amount zero">$0 gain</div>
                     </div>
                   </template>
 
@@ -571,8 +582,20 @@
                         <div class="amount deduct" x-text="'−' + fmt$(decisions.data.summary.salt)"></div>
                       </div>
                       <div class="f1040-row">
-                        <div class="label indent">└ State income tax</div>
-                        <div class="amount" :class="decisions.data.summary.state_tax === 0 ? 'zero' : ''" x-text="decisions.data.summary.state_tax > 0 ? fmt$(decisions.data.summary.state_tax) : '$0 (no-tax state)'"></div>
+                        <div class="label indent">└ State income tax
+                          <template x-if="decisions.data.is_retirement_exempt_state && decisions.data.summary.state_tax === 0 && decisions.data.summary.brok_to_cash > 0">
+                            <span class="f1040-badge" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:.65rem;padding:.1rem .4rem;border-radius:3px;margin-left:.4rem">⚠ LTCG may be taxable in <span x-text="decisions.data.state"></span></span>
+                          </template>
+                        </div>
+                        <div class="amount" :class="decisions.data.summary.state_tax === 0 ? 'zero' : ''"
+                          x-text="decisions.data.summary.state_tax > 0
+                            ? fmt$(decisions.data.summary.state_tax)
+                            : decisions.data.is_no_tax_state
+                              ? '$0 (no state income tax)'
+                              : decisions.data.is_retirement_exempt_state
+                                ? '$0 (retirement income exempt)'
+                                : '$0'">
+                        </div>
                       </div>
                       <template x-if="decisions.data.summary.property_tax > 0">
                         <div class="f1040-row">

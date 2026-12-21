@@ -11,22 +11,19 @@ This module provides comprehensive report generation capabilities including:
 """
 
 from .chart_exporter import ChartExporter
+from .email_sender import EmailSender, SMTPConfigError
 from .pdf_generator import PDFGenerator
 from .report_builder import ReportBuilder
 from .report_templates import ReportTemplateManager, get_template_manager
 
-# Email scheduler and report history will be implemented in Phase 4
-# from .email_scheduler import EmailScheduler
-# from .report_history import ReportHistory
-
 __all__ = [
     'ChartExporter',
+    'EmailSender',
+    'SMTPConfigError',
     'PDFGenerator',
     'ReportBuilder',
     'ReportTemplateManager',
     'get_template_manager',
-    # 'EmailScheduler',
-    # 'ReportHistory',
 ]
 
 __version__ = '1.0.0'

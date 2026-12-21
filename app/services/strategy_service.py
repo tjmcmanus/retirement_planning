@@ -324,9 +324,16 @@ def decision_log(
     except Exception:
         pass  # lookback warning is advisory only — never crash the main response
 
+    _state_code = str(cfg.get("personal_info", "retirement_state", "FL") or "FL").upper()
+    _NO_TAX_STATES = {'FL', 'TX', 'WA', 'NV', 'SD', 'WY', 'AK', 'TN', 'NH'}
+    _RETIREMENT_EXEMPT_STATES = {'PA', 'IL', 'MS'}  # tax LTCG but exempt retirement income/SS
+
     return {
         "year": int(year),
         "stage": str(row.get("Stage", "")),
+        "state": _state_code,
+        "is_no_tax_state": _state_code in _NO_TAX_STATES,
+        "is_retirement_exempt_state": _state_code in _RETIREMENT_EXEMPT_STATES,
         "summary": {
             "trad_to_cash": amount("Trad→\nCash"),
             "trad_to_brok": amount("Trad→\nBrok"),
@@ -544,6 +551,7 @@ def monthly_plan(
     start_year: int | None = None,
     end_year: int = END_YEAR_DEFAULT,
 ) -> dict[str, Any]:
+    from config import get_config_manager as _gcfg
     strategy_df, _, cfg = _build_strategy(start_year, end_year)
 
     rows = strategy_df[strategy_df["Year"] == year]
@@ -556,6 +564,10 @@ def monthly_plan(
 
     def v(col: str) -> float:
         return _val(row, col)
+
+    # Read January Bracket-Fill setting from config
+    _cfg_mgr = _gcfg()
+    jan_bracket_enabled = bool(_cfg_mgr.get("tax_strategy", "use_january_bracket_fill_strategy", False))
 
     trad_roth = v("Trad→\nRoth")
     trad_cash = v("Trad→\nCash")
@@ -581,35 +593,84 @@ def monthly_plan(
             else:
                 actions.append({"label": f"{label} Estimated Tax (Federal)", "amount": q_fed, "detail": ""})
 
-        # Roth conversions quarterly
-        if trad_roth > 0 and m in (1, 4, 7, 10):
-            q = trad_roth / 4
-            actions.append({"label": f"Roth Conversion — {p1}", "amount": q * 0.70,
-                             "detail": "IBM 401k→Schwab Roth"})
-            actions.append({"label": f"Roth Conversion — {p2}", "amount": q * 0.30,
-                             "detail": "Highmark 401k→Schwab Roth"})
+        if jan_bracket_enabled:
+            # ── JANUARY BRACKET-FILL MODE ────────────────────────────────────
+            # January: single lump Traditional withdrawal + Roth conversion.
+            # Quarterly Roth and Trad→Cash are suppressed.
+            if m == 1:
+                if trad_cash > 0:
+                    actions.append({"label": f"January Withdrawal — {p1}",
+                                    "amount": trad_cash * 0.70,
+                                    "detail": "IBM 401k → PNC, full-year funding"})
+                    if trad_cash * 0.30 >= 500:
+                        actions.append({"label": f"January Withdrawal — {p2}",
+                                        "amount": trad_cash * 0.30,
+                                        "detail": "Highmark 401k → PNC"})
+                if trad_roth > 0:
+                    actions.append({"label": f"Roth Conversion — {p1}",
+                                    "amount": trad_roth * 0.70,
+                                    "detail": "IBM 401k→Schwab Roth, bracket-fill"})
+                    actions.append({"label": f"Roth Conversion — {p2}",
+                                    "amount": trad_roth * 0.30,
+                                    "detail": "Highmark 401k→Schwab Roth, bracket-fill"})
 
-        # Trad→Cash monthly
-        if trad_cash > 0:
-            mc = trad_cash / 12
-            if mc >= 500:
-                actions.append({"label": f"Trad→Cash — {p1}", "amount": mc,
-                                 "detail": "IBM 401k → PNC for expenses"})
+            # March: 60-day rollover redeposit reminder
+            if m == 3 and trad_roth > 0:
+                actions.append({"label": "60-Day Rollover Redeposit Deadline",
+                                 "amount": 0,
+                                 "detail": "~60 days after January conversion — redeposit withheld funds"})
 
-        # RMDs quarterly
+            # June: mid-year PNC Savings health check
+            if m == 6:
+                actions.append({"label": "Mid-Year PNC Savings Check",
+                                 "amount": 0,
+                                 "detail": "Verify balance above safety reserve; supplement from Brokerage if needed"})
+
+        else:
+            # ── STANDARD QUARTERLY MODE ──────────────────────────────────────
+            # Roth conversions quarterly (Jan, Apr, Jul, Oct)
+            if trad_roth > 0 and m in (1, 4, 7, 10):
+                q = trad_roth / 4
+                actions.append({"label": f"Roth Conversion — {p1}", "amount": q * 0.70,
+                                 "detail": "IBM 401k→Schwab Roth"})
+                actions.append({"label": f"Roth Conversion — {p2}", "amount": q * 0.30,
+                                 "detail": "Highmark 401k→Schwab Roth"})
+
+            # Trad→Cash monthly
+            if trad_cash > 0:
+                mc = trad_cash / 12
+                if mc >= 500:
+                    actions.append({"label": f"Trad→Cash — {p1}", "amount": mc,
+                                     "detail": "IBM 401k → PNC for expenses"})
+
+        # RMDs quarterly — always shown regardless of mode
         if rmd_total > 0 and m in (3, 6, 9, 12):
             actions.append({"label": f"RMD — {p1}", "amount": rmd_p1 / 4,
                              "detail": "IBM 401k → Brokerage, mandatory"})
             actions.append({"label": f"RMD — {p2}", "amount": rmd_p2 / 4,
                              "detail": "Highmark 401k → Brokerage, mandatory"})
 
-        # Trad→Brok quarterly
-        if trad_brok > 0 and m in (1, 4, 7, 10):
-            q = trad_brok / 4
-            actions.append({"label": f"Trad→Brokerage — {p1}", "amount": q * 0.70, "detail": ""})
-            p2b = q * 0.30
-            if p2b >= 500:
-                actions.append({"label": f"Trad→Brokerage — {p2}", "amount": p2b, "detail": ""})
+        # Trad→Brokerage replenishment.
+        # January Bracket-Fill mode: full-year transfer in January only.
+        # Standard mode: quarterly (Jan, Apr, Jul, Oct).
+        if trad_brok > 0:
+            if jan_bracket_enabled:
+                if m == 1:
+                    actions.append({"label": f"Trad→Brokerage — {p1}",
+                                    "amount": trad_brok * 0.70,
+                                    "detail": "IBM 401k → Schwab-8457, full-year"})
+                    p2b = trad_brok * 0.30
+                    if p2b >= 500:
+                        actions.append({"label": f"Trad→Brokerage — {p2}",
+                                        "amount": p2b,
+                                        "detail": "Highmark 401k → Schwab-8457, full-year"})
+            else:
+                if m in (1, 4, 7, 10):
+                    q = trad_brok / 4
+                    actions.append({"label": f"Trad→Brokerage — {p1}", "amount": q * 0.70, "detail": ""})
+                    p2b = q * 0.30
+                    if p2b >= 500:
+                        actions.append({"label": f"Trad→Brokerage — {p2}", "amount": p2b, "detail": ""})
 
         # Rebalance review quarterly
         if m in (3, 6, 9, 12):
@@ -638,6 +699,7 @@ def monthly_plan(
     return {
         "year": year,
         "months": months,
+        "jan_bracket_enabled": jan_bracket_enabled,
         "available_years": [int(y) for y in strategy_df["Year"].tolist()],
     }
 

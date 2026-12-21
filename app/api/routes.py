@@ -1359,3 +1359,78 @@ async def get_report_schedules() -> list[dict[str, Any]]:
 async def put_report_schedule(body: ReportScheduleBody) -> dict[str, Any]:
     """Save or update a report schedule (upsert by template_id + frequency)."""
     return await run_in_threadpool(reports_service.upsert_schedule, body.model_dump())
+
+
+@router.get("/reports/email-status")
+async def get_report_email_status() -> dict[str, Any]:
+    """Return Gmail SMTP configuration status (no secrets exposed)."""
+    return await run_in_threadpool(reports_service.get_smtp_status)
+
+
+class ReportSendEmailBody(BaseModel):
+    filename: str = Field(min_length=1)
+    recipients: list[str] = Field(min_length=1)
+    subject: str = Field(default="Retirement Planning Report")
+    body: str = Field(default="Please find your retirement planning report attached.")
+
+
+@router.post("/reports/send-email")
+async def post_send_report_email(body: ReportSendEmailBody) -> dict[str, Any]:
+    """Send a generated PDF report via Gmail SMTP."""
+    from components.reporting import SMTPConfigError
+    try:
+        return await run_in_threadpool(
+            reports_service.send_report_email,
+            body.filename, body.recipients, body.subject, body.body
+        )
+    except SMTPConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Email delivery failed")
+        raise HTTPException(status_code=500, detail=f"Email delivery failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Monthly Net Worth Email Schedule
+# ---------------------------------------------------------------------------
+
+class NetworthEmailScheduleBody(BaseModel):
+    enabled: bool = False
+    day_of_month: int = Field(default=1, ge=1, le=28)
+    recipients: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class NetworthEmailSendNowBody(BaseModel):
+    recipients: list[str] = Field(min_length=1)
+    note: str = ""
+
+
+@router.get("/reports/networth-email-schedule")
+async def get_networth_email_schedule() -> dict[str, Any]:
+    """Return the saved monthly net worth email schedule."""
+    return await run_in_threadpool(reports_service.get_networth_email_schedule)
+
+
+@router.put("/reports/networth-email-schedule")
+async def put_networth_email_schedule(body: NetworthEmailScheduleBody) -> dict[str, Any]:
+    """Save or update the monthly net worth email schedule."""
+    return await run_in_threadpool(reports_service.save_networth_email_schedule, body.model_dump())
+
+
+@router.post("/reports/send-networth-email")
+async def post_send_networth_email(body: NetworthEmailSendNowBody) -> dict[str, Any]:
+    """Build and send a net worth statement email immediately via Gmail SMTP."""
+    from components.reporting import SMTPConfigError
+    try:
+        return await run_in_threadpool(
+            reports_service.send_monthly_networth_email,
+            body.recipients, body.note,
+        )
+    except SMTPConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Net worth email delivery failed")
+        raise HTTPException(status_code=500, detail=f"Email delivery failed: {exc}") from exc

@@ -16,7 +16,7 @@ from typing import Any
 
 import settings
 from config import get_config_manager
-from components.reporting import ReportBuilder, get_template_manager
+from components.reporting import ReportBuilder, EmailSender, SMTPConfigError, get_template_manager
 from app.services import jobs
 
 logger = logging.getLogger(__name__)
@@ -412,6 +412,9 @@ def upsert_schedule(payload: dict[str, Any]) -> dict[str, Any]:
     day_of_month = int(payload.get("day_of_month", 1))
     recipients = [str(r) for r in payload.get("recipients", [])]
     enabled = bool(payload.get("enabled", False))
+    email_on_generate = bool(payload.get("email_on_generate", False))
+    email_subject = str(payload.get("email_subject", ""))
+    email_body = str(payload.get("email_body", ""))
 
     schedules = _load_schedules()
     # Remove any existing entry for the same template+frequency
@@ -424,8 +427,282 @@ def upsert_schedule(payload: dict[str, Any]) -> dict[str, Any]:
         "day_of_month": max(1, min(28, day_of_month)),
         "recipients": recipients,
         "enabled": enabled,
+        "email_on_generate": email_on_generate,
+        "email_subject": email_subject,
+        "email_body": email_body,
         "updated_at": datetime.now().isoformat(),
     }
     schedules.append(entry)
     _save_schedules(schedules)
+    return entry
+
+
+def generate_and_email_report(schedule: dict[str, Any]) -> dict[str, Any]:
+    """Synchronously generate a PDF for *schedule* and email it to its recipients.
+
+    Called by the email scheduler worker on the scheduled day.
+    Returns a result dict with status, filename, recipients, sent_at.
+    """
+    template_id = schedule.get("template_id", "comprehensive")
+    recipients = schedule.get("recipients", [])
+    email_subject = schedule.get("email_subject") or f"Retirement Report — {datetime.now().strftime('%B %Y')}"
+    email_body = schedule.get("email_body") or (
+        "Please find your scheduled retirement planning report attached.\n\n"
+        "This report was generated automatically by your Retirement Planning application."
+    )
+
+    # Generate the PDF synchronously (no background job — we need the path)
+    slug = re.sub(r"\W+", "_", template_id.lower()).strip("_")
+    filename = f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_scheduled.pdf"
+    filename = _sanitize_filename(filename)
+    out_dir = _get_reports_dir()
+    output_path = out_dir / filename
+
+    builder = ReportBuilder(template_id)
+    res_path = builder.generate_report(output_path=str(output_path))
+
+    sender_obj = EmailSender()
+    sender_obj.send_report(
+        recipients=recipients,
+        subject=email_subject,
+        body=email_body,
+        pdf_path=res_path,
+    )
+    return {
+        "status": "sent",
+        "filename": filename,
+        "recipients": recipients,
+        "sent_at": datetime.now().isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Email Delivery
+# ---------------------------------------------------------------------------
+
+def get_smtp_status() -> dict[str, Any]:
+    """Return current Gmail SMTP configuration status (no secrets exposed)."""
+    sender = EmailSender()
+    return {
+        "configured": sender.is_configured(),
+        "sender": sender.sender if sender.is_configured() else None,
+        "smtp_host": sender.smtp_host,
+        "smtp_port": sender.smtp_port,
+    }
+
+
+def send_report_email(
+    filename: str,
+    recipients: list[str],
+    subject: str,
+    body: str,
+) -> dict[str, Any]:
+    """Send a generated PDF report to one or more recipients via Gmail SMTP.
+
+    Raises SMTPConfigError when env vars are missing.
+    Raises FileNotFoundError when the requested PDF does not exist.
+    Propagates smtplib exceptions on delivery failure.
+    """
+    file_path = get_report_file_path(filename)
+    if file_path is None:
+        raise FileNotFoundError(f"Report '{filename}' not found in the generated reports folder.")
+
+    sender = EmailSender()
+    sender.send_report(
+        recipients=recipients,
+        subject=subject,
+        body=body,
+        pdf_path=str(file_path),
+    )
+    return {
+        "status": "sent",
+        "filename": filename,
+        "recipients": recipients,
+        "sent_at": datetime.now().isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Monthly Net Worth Email
+# ---------------------------------------------------------------------------
+
+_NW_SCHEDULE_FILE = settings.data_path("data", "networth_email_schedule.json")
+
+# Pastel background colours matching the screenshot's row tinting
+_TYPE_COLORS = {
+    "Cash":        "#fefce8",   # light yellow
+    "Savings":     "#fefce8",
+    "Investment":  "#fce7f3",   # light pink  (Brokerage)
+    "Tax Free":    "#ede9fe",   # light purple (Roth)
+    "Tax Deferred":"#dcfce7",   # light green  (Traditional)
+    "Charitable":  "#ccfbf1",   # light teal
+    "Real Estate": "#ffedd5",   # light orange
+}
+_TOTAL_BG   = "#f1f5f9"
+_FOOTER_BG  = "#e2e8f0"
+
+
+def build_networth_email_html(note: str = "") -> str:
+    """Build the full HTML email body matching the screenshot layout.
+
+    Calls ``dashboard.net_worth_statement()`` for live data so the email
+    always reflects the most recent portfolio values.
+    """
+    from app.services.dashboard import net_worth_statement
+
+    data = net_worth_statement()
+    if not data.get("ready"):
+        reason = data.get("reason", "No data available.")
+        return f"<p>Net worth statement unavailable: {reason}</p>"
+
+    as_of    = data["as_of"]          # e.g. "November 2026"
+    groups   = data["groups"]         # list of {type, label, accounts, total}
+    total    = data["total"]
+    mom      = data["month_change"]
+    ytd      = data["ytd_gain"]
+    rolling  = data["rolling_gain"]
+
+    def _fmt(v: float) -> str:
+        """Format as $X,XXX.XX — negatives shown as ($X,XXX.XX)."""
+        if v < 0:
+            return f"(${abs(v):,.2f})"
+        return f"${v:,.2f}"
+
+    # Build the account rows
+    rows_html = ""
+    for grp in groups:
+        label   = grp["label"]
+        g_total = grp["total"]
+        accts   = grp["accounts"]
+        bg      = _TYPE_COLORS.get(label, "#ffffff")
+
+        for i, acct in enumerate(accts):
+            type_cell = (
+                f'<td style="background:{bg};padding:5px 10px;font-weight:600;'
+                f'border:1px solid #d1d5db;white-space:nowrap;">{label}</td>'
+                f'<td style="background:{bg};padding:5px 10px;border:1px solid #d1d5db;'
+                f'text-align:right;white-space:nowrap;">{_fmt(g_total)}</td>'
+                if i == 0
+                else
+                f'<td style="background:{bg};padding:5px 10px;border:1px solid #d1d5db;"></td>'
+                f'<td style="background:{bg};padding:5px 10px;border:1px solid #d1d5db;"></td>'
+            )
+            rows_html += (
+                f'<tr>'
+                f'{type_cell}'
+                f'<td style="background:{bg};padding:5px 10px;border:1px solid #d1d5db;'
+                f'text-align:right;white-space:nowrap;">{_fmt(acct["value"])}</td>'
+                f'<td style="background:{bg};padding:5px 10px;border:1px solid #d1d5db;">'
+                f'{acct["name"]}</td>'
+                f'</tr>\n'
+            )
+
+    # Total row
+    rows_html += (
+        f'<tr style="font-weight:700;background:{_TOTAL_BG};">'
+        f'<td style="padding:6px 10px;border:1px solid #d1d5db;">Total net worth</td>'
+        f'<td style="padding:6px 10px;border:1px solid #d1d5db;text-align:right;">{_fmt(total)}</td>'
+        f'<td colspan="2" style="padding:6px 10px;border:1px solid #d1d5db;text-align:center;">'
+        f'Change from last month &nbsp;&nbsp; {_fmt(mom)}</td>'
+        f'</tr>\n'
+    )
+    # YTD / rolling rows
+    rows_html += (
+        f'<tr style="background:{_FOOTER_BG};">'
+        f'<td colspan="3" style="padding:5px 10px;border:1px solid #d1d5db;">'
+        f'Year to date gains (losses)</td>'
+        f'<td style="padding:5px 10px;border:1px solid #d1d5db;text-align:right;">'
+        f'{_fmt(ytd)}</td>'
+        f'</tr>\n'
+        f'<tr style="background:{_FOOTER_BG};">'
+        f'<td colspan="3" style="padding:5px 10px;border:1px solid #d1d5db;">'
+        f'Rolling 12 month gains (losses)</td>'
+        f'<td style="padding:5px 10px;border:1px solid #d1d5db;text-align:right;">'
+        f'{_fmt(rolling)}</td>'
+        f'</tr>\n'
+    )
+
+    note_html = (
+        f'<p style="font-family:Arial,sans-serif;font-size:14px;margin:0 0 16px 0;">'
+        f'<strong>Note:</strong> {note}</p>'
+    ) if note.strip() else ""
+
+    return f"""<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="font-family:Arial,sans-serif;font-size:14px;color:#1f2328;background:#ffffff;padding:20px;">
+{note_html}
+<table style="border-collapse:collapse;border:2px solid #374151;min-width:560px;">
+  <thead>
+    <tr style="background:#d1d5db;">
+      <th colspan="4" style="padding:8px 10px;border:1px solid #374151;text-align:center;
+          font-size:15px;">{as_of} - Month End</th>
+    </tr>
+    <tr style="background:#ffffff;">
+      <th style="padding:6px 10px;border:1px solid #374151;text-align:left;">Type</th>
+      <th style="padding:6px 10px;border:1px solid #374151;text-align:left;">Type Total</th>
+      <th style="padding:6px 10px;border:1px solid #374151;text-align:left;">Account Total</th>
+      <th style="padding:6px 10px;border:1px solid #374151;text-align:left;">Account</th>
+    </tr>
+  </thead>
+  <tbody>
+{rows_html}  </tbody>
+</table>
+<p style="font-size:11px;color:#6b7280;margin-top:12px;">
+  Generated by Retirement Planning App · {datetime.now().strftime("%B %d, %Y")}
+</p>
+</body>
+</html>"""
+
+
+def send_monthly_networth_email(recipients: list[str], note: str = "") -> dict[str, Any]:
+    """Build the net worth HTML email and send it immediately via Gmail SMTP."""
+    html = build_networth_email_html(note=note)
+    as_of = datetime.now().strftime("%B %Y")
+    subject = f"Net Worth Statement — {as_of}"
+
+    sender_obj = EmailSender()
+    sender_obj.send_html(
+        recipients=recipients,
+        subject=subject,
+        html_body=html,
+        plain_body=(
+            f"Net Worth Statement — {as_of}\n\n"
+            "Please view this email in an HTML-capable email client to see the full statement."
+        ),
+    )
+    return {
+        "status": "sent",
+        "subject": subject,
+        "recipients": recipients,
+        "sent_at": datetime.now().isoformat(),
+    }
+
+
+def get_networth_email_schedule() -> dict[str, Any]:
+    """Return the saved monthly net worth email schedule (or defaults)."""
+    try:
+        if _NW_SCHEDULE_FILE.exists():
+            with open(_NW_SCHEDULE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception as exc:
+        logger.warning("Could not load net worth email schedule: %s", exc)
+    return {"enabled": False, "day_of_month": 1, "recipients": [], "note": ""}
+
+
+def save_networth_email_schedule(payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist the monthly net worth email schedule."""
+    entry: dict[str, Any] = {
+        "enabled":      bool(payload.get("enabled", False)),
+        "day_of_month": max(1, min(28, int(payload.get("day_of_month", 1)))),
+        "recipients":   [str(r) for r in payload.get("recipients", [])],
+        "note":         str(payload.get("note", "")),
+        "updated_at":   datetime.now().isoformat(),
+    }
+    try:
+        _NW_SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_NW_SCHEDULE_FILE, "w", encoding="utf-8") as f:
+            json.dump(entry, f, indent=2)
+    except Exception as exc:
+        logger.warning("Could not save net worth email schedule: %s", exc)
     return entry

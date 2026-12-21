@@ -77,7 +77,7 @@
     <!-- Navigation Tabs -->
     <div class="tabs no-print" role="tablist">
       <button type="button" role="tab" :class="{active: activeTab === 'generate'}" @click="activeTab = 'generate'">📝 Generate Report</button>
-      <button type="button" role="tab" :class="{active: activeTab === 'scheduled'}" @click="activeTab = 'scheduled'">📅 Scheduled Reports</button>
+      <button type="button" role="tab" :class="{active: activeTab === 'scheduled'}" @click="activeTab = 'scheduled'; loadEmailStatus()">📧 Email Delivery</button>
       <button type="button" role="tab" :class="{active: activeTab === 'history'}" @click="activeTab = 'history'; loadHistory()">📊 Report History</button>
       <button type="button" role="tab" :class="{active: activeTab === 'expense_hc'}" @click="activeTab = 'expense_hc'; loadExpenseHcData()">📋 Expense & Healthcare</button>
     </div>
@@ -242,104 +242,348 @@
     </section>
 
     <!-- ═══════════════════════════════════════════════════════════ -->
-    <!-- TAB 2: SCHEDULED REPORTS                                    -->
+    <!-- TAB 2: EMAIL DELIVERY                                       -->
     <!-- ═══════════════════════════════════════════════════════════ -->
     <section x-show="activeTab === 'scheduled'">
-      <div style="display: grid; grid-template-columns: 3fr 2fr; gap: 1.5rem; max-width: 1000px;">
+      <div style="max-width: 860px;">
+        <h2 style="margin-bottom: 0.25rem;">📧 Email Delivery</h2>
+        <p class="muted" style="margin-bottom: 1.25rem;">
+          Send a monthly net worth statement email — embedded table, no attachment needed.
+          Email delivery requires SMTP configuration — reports are sent through Gmail.
+        </p>
 
-        <!-- Schedule Form -->
-        <div class="card">
-          <h2>📅 Schedule Automatic Report Generation</h2>
-          <p class="muted" style="margin-bottom: 1.25rem;">
-            Configure recurring PDF generation. Reports are saved to the history folder automatically.
-            Email delivery will be added in a future update.
-          </p>
-
-          <div class="schedule-row">
-            <div class="field">
-              <label>Report Template:</label>
-              <select x-model="schedule.template_id">
-                <template x-for="t in templates" :key="t.template_id">
-                  <option :value="t.template_id" x-text="t.name"></option>
-                </template>
-              </select>
-            </div>
-            <div class="field">
-              <label>Frequency:</label>
-              <select x-model="schedule.frequency">
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-                <option value="quarterly">Quarterly</option>
-                <option value="annually">Annually</option>
-              </select>
-            </div>
+        <!-- SMTP Status Banner -->
+        <template x-if="smtpStatus">
+          <div :class="smtpStatus.configured ? 'callout ok' : 'callout warn'" style="margin-bottom: 1.25rem;">
+            <span x-show="smtpStatus.configured">
+              ✅ Gmail SMTP configured — sending as <strong x-text="smtpStatus.sender"></strong>
+              via <span x-text="smtpStatus.smtp_host + ':' + smtpStatus.smtp_port"></span>
+            </span>
+            <span x-show="!smtpStatus.configured">
+              ⚠️ Gmail SMTP is not configured. Set <code>GMAIL_SENDER</code> and <code>GMAIL_APP_PASSWORD</code>
+              in your <code>.env</code> file, then run <code>./start.sh restart</code>.
+            </span>
           </div>
+        </template>
 
-          <div class="schedule-row">
-            <div class="field">
-              <label>Day of Month (for monthly/quarterly):</label>
-              <input type="number" min="1" max="28" x-model="schedule.day_of_month"
-                     x-show="['monthly','quarterly'].includes(schedule.frequency)">
-              <span class="muted" style="font-size: 0.85rem;"
-                    x-show="schedule.frequency === 'weekly'">Every Monday</span>
-              <span class="muted" style="font-size: 0.85rem;"
-                    x-show="schedule.frequency === 'annually'">January 1st</span>
+        <!-- Setup Instructions (collapsed) -->
+        <details style="margin-bottom: 1.5rem;">
+          <summary style="cursor: pointer; font-weight: 600; padding: 0.5rem 0; color: var(--accent, #3b82d4);">⚙️ Gmail SMTP Setup Instructions</summary>
+          <div class="card" style="margin-top: 0.75rem; font-size: 0.88rem;">
+            <p style="margin-bottom: 0.75rem;"><strong>Email delivery uses Gmail SMTP with an App Password.</strong><br>Your regular Google account password will <em>not</em> work here.</p>
+            <ol style="margin-left: 1.25rem; line-height: 1.9;">
+              <li>Enable <strong>2-Step Verification</strong> at <a href="https://myaccount.google.com/security" target="_blank">myaccount.google.com/security</a>.</li>
+              <li>Go to <a href="https://myaccount.google.com/apppasswords" target="_blank">myaccount.google.com/apppasswords</a> and create an App Password.</li>
+              <li>Copy the 16-character password Google shows you.</li>
+              <li>Add these lines to your <code>.env</code> file:</li>
+            </ol>
+            <pre style="background: var(--bg-hover, #f7f8fa); border: 1px solid var(--border); border-radius: 4px; padding: 0.75rem; margin: 0.75rem 0; font-size: 0.82rem; overflow-x: auto;">GMAIL_SENDER=you@gmail.com
+GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587</pre>
+            <p style="margin: 0.25rem 0 0 0;">5. Run <code>./start.sh restart</code> to apply.</p>
+          </div>
+        </details>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+
+          <!-- ── Monthly Schedule Card ── -->
+          <div class="card">
+            <h3 style="margin-bottom: 1rem;">📅 Monthly Schedule</h3>
+            <p class="muted" style="margin-bottom: 1rem; font-size: 0.88rem;">
+              Automatically send the net worth statement on a chosen day each month.
+              The email body looks exactly like the table in your email client — no attachment needed.
+            </p>
+
+            <div class="field" style="margin-bottom: 1rem;">
+              <label>Recipients <span class="muted">(comma-separated)</span>:</label>
+              <input type="text" x-model="nwSchedule.recipientsRaw"
+                     placeholder="tom@gmail.com, sarah@gmail.com">
             </div>
-            <div class="field">
-              <label>
-                <input type="checkbox" x-model="schedule.enabled" style="margin-right: 0.4rem;">
-                Enable this schedule
+
+            <div class="field" style="margin-bottom: 1rem;">
+              <label>Send on day of month:</label>
+              <input type="number" min="1" max="28" x-model="nwSchedule.day_of_month"
+                     style="width: 80px;">
+              <span class="muted" style="font-size: 0.85rem; margin-left: 0.5rem;">
+                (1 – 28; use 1 for first of month)
+              </span>
+            </div>
+
+            <div class="field" style="margin-bottom: 1rem;">
+              <label>Optional note (shown at top of email):</label>
+              <textarea x-model="nwSchedule.note" rows="2"
+                        placeholder="e.g. Charitable is not counted in Total Net Worth…"
+                        style="width:100%;font-family:inherit;font-size:0.9rem;padding:0.4rem;border:1px solid var(--border);border-radius:4px;resize:vertical;"></textarea>
+            </div>
+
+            <div class="field" style="margin-bottom: 1.25rem;">
+              <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+                <input type="checkbox" x-model="nwSchedule.enabled"> Enable monthly sending
               </label>
             </div>
+
+            <div style="display: flex; align-items: center; gap: 1rem;">
+              <button type="button" class="btn primary"
+                      :disabled="nwScheduleSaving"
+                      @click="saveNwSchedule()">
+                <span x-show="!nwScheduleSaving">💾 Save Schedule</span>
+                <span x-show="nwScheduleSaving">Saving…</span>
+              </button>
+              <span x-show="nwScheduleMsg" x-text="nwScheduleMsg"
+                    :style="nwScheduleMsg.startsWith('✅') ? 'color:var(--ok,green);font-size:0.9rem;' : 'color:var(--error,red);font-size:0.9rem;'"></span>
+            </div>
+
+            <!-- Saved schedule summary -->
+            <template x-if="nwSchedule.enabled && nwSchedule.recipientsRaw">
+              <div class="callout ok" style="margin-top: 1rem; font-size: 0.85rem;">
+                📬 Scheduled: day <strong x-text="nwSchedule.day_of_month"></strong> of each month
+                → <strong x-text="nwSchedule.recipientsRaw"></strong>
+              </div>
+            </template>
           </div>
 
-          <div class="field" style="margin-bottom: 1rem;">
-            <label>Email Recipients (comma-separated, optional):</label>
-            <input type="text" x-model="schedule.recipients" placeholder="advisor@example.com, spouse@example.com">
-            <p class="muted" style="font-size: 0.8rem; margin: 0.25rem 0 0 0;">
-              Email delivery coming soon. Recipients are saved and will be used when email support is added.
+          <!-- ── Send Now Card ── -->
+          <div class="card">
+            <h3 style="margin-bottom: 1rem;">📤 Send Now</h3>
+            <p class="muted" style="margin-bottom: 1rem; font-size: 0.88rem;">
+              Send today's net worth statement immediately.
+              The same embedded table will appear directly in the email body.
             </p>
-          </div>
 
-          <div style="display: flex; align-items: center; gap: 1rem;">
-            <button type="button" class="btn primary" :disabled="scheduleSaving" @click="saveSchedule()">
-              <span x-show="!scheduleSaving">💾 Save Schedule</span>
-              <span x-show="scheduleSaving">Saving...</span>
-            </button>
-            <span x-show="scheduleMsg" x-text="scheduleMsg"
-                  :style="scheduleMsg.startsWith('✅') ? 'color: var(--ok, green); font-size: 0.9rem;' : 'color: var(--error, red); font-size: 0.9rem;'"></span>
+            <div class="field" style="margin-bottom: 1rem;">
+              <label>Recipients <span class="muted">(comma-separated)</span>:</label>
+              <input type="text" x-model="nwSendNow.recipientsRaw"
+                     placeholder="tom@gmail.com, sarah@gmail.com"
+                     :value="nwSendNow.recipientsRaw || nwSchedule.recipientsRaw">
+            </div>
+
+            <div class="field" style="margin-bottom: 1.25rem;">
+              <label>Optional note:</label>
+              <textarea x-model="nwSendNow.note" rows="2"
+                        :placeholder="nwSchedule.note || 'e.g. Charitable is not counted in Total Net Worth…'"
+                        style="width:100%;font-family:inherit;font-size:0.9rem;padding:0.4rem;border:1px solid var(--border);border-radius:4px;resize:vertical;"></textarea>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 1rem;">
+              <button type="button" class="btn primary"
+                      :disabled="nwSending || !smtpStatus?.configured"
+                      @click="sendNwEmail()">
+                <span x-show="!nwSending">📤 Send Now</span>
+                <span x-show="nwSending">Sending…</span>
+              </button>
+              <span x-show="nwSendMsg" x-text="nwSendMsg"
+                    :style="nwSendMsg.startsWith('✅') ? 'color:var(--ok,green);font-size:0.9rem;' : 'color:var(--error,red);font-size:0.9rem;'"></span>
+            </div>
+
+            <p x-show="smtpStatus && !smtpStatus.configured"
+               class="muted" style="font-size: 0.82rem; margin-top: 0.5rem;">
+              Configure Gmail SMTP in your <code>.env</code> file to enable sending.
+            </p>
+
+            <!-- Preview of what the email looks like -->
+            <details style="margin-top: 1.25rem;">
+              <summary style="cursor: pointer; font-size: 0.85rem; color: var(--accent, #3b82d4); font-weight: 600;">
+                🔍 Preview email format
+              </summary>
+              <div style="margin-top: 0.75rem; font-size: 0.82rem; color: var(--muted, #57606a); line-height: 1.6;">
+                <p style="margin: 0 0 0.5rem 0;">The email body contains an embedded HTML table (no attachment) with these columns:</p>
+                <table style="width: 100%; border-collapse: collapse; font-size: 0.8rem;">
+                  <thead>
+                    <tr style="background: var(--bg-hover, #f0f7ff);">
+                      <th style="padding: 4px 8px; border: 1px solid var(--border); text-align: left;">Type</th>
+                      <th style="padding: 4px 8px; border: 1px solid var(--border); text-align: left;">Type Total</th>
+                      <th style="padding: 4px 8px; border: 1px solid var(--border); text-align: left;">Account Total</th>
+                      <th style="padding: 4px 8px; border: 1px solid var(--border); text-align: left;">Account</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td style="padding:3px 8px;border:1px solid var(--border);background:#fefce8;">Cash</td><td style="padding:3px 8px;border:1px solid var(--border);background:#fefce8;">$128,251</td><td style="padding:3px 8px;border:1px solid var(--border);background:#fefce8;">$128,251</td><td style="padding:3px 8px;border:1px solid var(--border);background:#fefce8;">PNC</td></tr>
+                    <tr><td style="padding:3px 8px;border:1px solid var(--border);background:#ede9fe;">Tax Free</td><td style="padding:3px 8px;border:1px solid var(--border);background:#ede9fe;">$935,578</td><td style="padding:3px 8px;border:1px solid var(--border);background:#ede9fe;">$389,258</td><td style="padding:3px 8px;border:1px solid var(--border);background:#ede9fe;">Sarah Roth IRA</td></tr>
+                    <tr><td style="padding:3px 8px;border:1px solid var(--border);" colspan="4" class="muted">… remaining accounts …</td></tr>
+                    <tr style="font-weight:600;background:#f1f5f9;"><td style="padding:3px 8px;border:1px solid var(--border);" colspan="2">Total net worth</td><td style="padding:3px 8px;border:1px solid var(--border);" colspan="2">Change from last month</td></tr>
+                    <tr style="background:#e2e8f0;"><td style="padding:3px 8px;border:1px solid var(--border);" colspan="3">Year to date gains (losses)</td><td style="padding:3px 8px;border:1px solid var(--border);">$360,543</td></tr>
+                    <tr style="background:#e2e8f0;"><td style="padding:3px 8px;border:1px solid var(--border);" colspan="3">Rolling 12 month gains (losses)</td><td style="padding:3px 8px;border:1px solid var(--border);">$396,528</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </div>
 
-        <!-- Saved Schedules Summary -->
-        <div class="card">
-          <h2>Saved Schedules</h2>
-          <template x-if="savedSchedules.length === 0">
-            <p class="muted" style="font-style: italic;">No schedules configured yet. Fill in the form and save.</p>
-          </template>
-          <template x-if="savedSchedules.length > 0">
+        <!-- ══════════════════════════════════════════════════════ -->
+        <!-- PDF Report Schedule (generate + email automatically)   -->
+        <!-- ══════════════════════════════════════════════════════ -->
+        <div class="card" style="margin-top: 1.5rem;">
+          <h3 style="margin-bottom: 0.25rem;">📅 Schedule PDF Report Generation + Email</h3>
+          <p class="muted" style="margin-bottom: 1.25rem; font-size: 0.88rem;">
+            Automatically generate a full PDF report on a schedule and email it as an attachment.
+            Runs in the background — no need to be logged in when it fires.
+          </p>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+            <!-- Left: template + timing -->
             <div>
-              <template x-for="s in savedSchedules" :key="s.template_id + s.frequency">
-                <div style="padding: 0.75rem; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 0.75rem;"
-                     :style="s.enabled ? 'border-color: var(--accent, #3b82d4);' : 'opacity: 0.6;'">
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <strong x-text="templates.find(t => t.template_id === s.template_id)?.name || s.template_id"></strong>
-                    <span class="section-pill" :style="s.enabled ? '' : 'background: #f3f4f6; color: #6b7280;'"
-                          x-text="s.enabled ? '● Active' : '○ Paused'"></span>
-                  </div>
-                  <div class="muted" style="font-size: 0.85rem; margin-top: 0.3rem;" x-text="`${s.frequency.charAt(0).toUpperCase() + s.frequency.slice(1)} · Day ${s.day_of_month}`"></div>
-                  <div class="muted" style="font-size: 0.8rem;" x-show="s.recipients?.length > 0"
-                       x-text="`Recipients: ${(s.recipients || []).join(', ')}`"></div>
+              <div class="field" style="margin-bottom: 1rem;">
+                <label>Report Template:</label>
+                <select x-model="pdfSchedule.template_id">
+                  <template x-for="t in templates" :key="t.template_id">
+                    <option :value="t.template_id" x-text="t.name"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom: 1rem;">
+                <label>Frequency:</label>
+                <select x-model="pdfSchedule.frequency">
+                  <option value="monthly">Monthly</option>
+                  <option value="quarterly">Quarterly</option>
+                  <option value="annually">Annually</option>
+                  <option value="weekly">Weekly (every Monday)</option>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom: 1rem;"
+                   x-show="['monthly','quarterly'].includes(pdfSchedule.frequency)">
+                <label>Day of month:</label>
+                <input type="number" min="1" max="28" x-model="pdfSchedule.day_of_month" style="width:70px;">
+              </div>
+              <div class="field" style="margin-bottom: 1rem;">
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+                  <input type="checkbox" x-model="pdfSchedule.enabled"> Enable this schedule
+                </label>
+              </div>
+            </div>
+
+            <!-- Right: email delivery -->
+            <div>
+              <div class="field" style="margin-bottom: 1rem;">
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+                  <input type="checkbox" x-model="pdfSchedule.email_on_generate">
+                  Email PDF when generated
+                </label>
+                <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0 1.4rem;">
+                  Requires Gmail SMTP to be configured.
+                </p>
+              </div>
+              <div x-show="pdfSchedule.email_on_generate">
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Recipients <span class="muted">(comma-separated)</span>:</label>
+                  <input type="text" x-model="pdfSchedule.recipientsRaw"
+                         placeholder="tom@gmail.com, sarah@gmail.com">
+                </div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Email subject <span class="muted">(optional)</span>:</label>
+                  <input type="text" x-model="pdfSchedule.email_subject"
+                         placeholder="Retirement Report — December 2026">
+                </div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Email message <span class="muted">(optional)</span>:</label>
+                  <textarea x-model="pdfSchedule.email_body" rows="3"
+                            placeholder="Please find your retirement planning report attached."
+                            style="width:100%;font-family:inherit;font-size:0.9rem;padding:0.4rem;border:1px solid var(--border);border-radius:4px;resize:vertical;"></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem;">
+            <button type="button" class="btn primary"
+                    :disabled="pdfScheduleSaving"
+                    @click="savePdfSchedule()">
+              <span x-show="!pdfScheduleSaving">💾 Save PDF Schedule</span>
+              <span x-show="pdfScheduleSaving">Saving…</span>
+            </button>
+            <span x-show="pdfScheduleMsg" x-text="pdfScheduleMsg"
+                  :style="pdfScheduleMsg.startsWith('✅') ? 'color:var(--ok,green);font-size:0.9rem;' : 'color:var(--error,red);font-size:0.9rem;'"></span>
+          </div>
+
+          <!-- Saved schedules summary -->
+          <template x-if="savedPdfSchedules.length > 0">
+            <div style="margin-top: 1.25rem;">
+              <p style="font-weight:600;font-size:0.88rem;margin-bottom:0.5rem;">Active PDF Schedules:</p>
+              <template x-for="s in savedPdfSchedules" :key="s.template_id + '_' + s.frequency">
+                <div style="padding:0.5rem 0.75rem;border:1px solid var(--border);border-radius:6px;
+                            margin-bottom:0.5rem;font-size:0.85rem;display:flex;gap:1rem;align-items:center;"
+                     :style="s.enabled ? 'border-color:var(--accent,#3b82d4);' : 'opacity:0.55;'">
+                  <span :style="s.enabled ? 'color:var(--ok,green);font-weight:700;' : 'color:#9ca3af;'">
+                    <span x-text="s.enabled ? '●' : '○'"></span>
+                  </span>
+                  <span>
+                    <strong x-text="templates.find(t=>t.template_id===s.template_id)?.name||s.template_id"></strong>
+                    · <span x-text="s.frequency"></span>
+                    <span x-show="['monthly','quarterly'].includes(s.frequency)">
+                      · day <span x-text="s.day_of_month"></span>
+                    </span>
+                  </span>
+                  <span x-show="s.email_on_generate && s.recipients?.length" class="muted">
+                    📧 → <span x-text="(s.recipients||[]).join(', ')"></span>
+                  </span>
                 </div>
               </template>
             </div>
           </template>
-
-          <div class="callout info" style="margin-top: 1rem; font-size: 0.85rem;">
-            <strong>Note:</strong> Reports are generated and saved to history automatically.
-            Email delivery requires SMTP configuration (coming soon).
-          </div>
         </div>
+
+        <!-- ══════════════════════════════════════════════════════ -->
+        <!-- Send an Existing PDF Report                            -->
+        <!-- ══════════════════════════════════════════════════════ -->
+        <div class="card" style="margin-top: 1.5rem;">
+          <h3 style="margin-bottom: 0.25rem;">📎 Send an Existing PDF Report</h3>
+          <p class="muted" style="margin-bottom: 1.25rem; font-size: 0.88rem;">
+            Pick any previously generated report from history and email it immediately as an attachment.
+          </p>
+
+          <template x-if="historyList.length === 0">
+            <p class="muted" style="font-style:italic;">
+              No reports yet. Generate one in the <strong>Generate Report</strong> tab first.
+            </p>
+          </template>
+
+          <template x-if="historyList.length > 0">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+              <div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Report to send:</label>
+                  <select x-model="pdfSend.filename" @change="updatePdfSendSubject()">
+                    <template x-for="r in historyList" :key="r.filename">
+                      <option :value="r.filename"
+                              x-text="`${r.filename} (${r.size_kb} KB · ${r.modified_at})`"></option>
+                    </template>
+                  </select>
+                </div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Recipients <span class="muted">(comma-separated)</span>:</label>
+                  <input type="text" x-model="pdfSend.recipients"
+                         placeholder="tom@gmail.com, sarah@gmail.com">
+                </div>
+              </div>
+              <div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Subject:</label>
+                  <input type="text" x-model="pdfSend.subject">
+                </div>
+                <div class="field" style="margin-bottom: 1rem;">
+                  <label>Message:</label>
+                  <textarea x-model="pdfSend.body" rows="3"
+                            style="width:100%;font-family:inherit;font-size:0.9rem;padding:0.4rem;border:1px solid var(--border);border-radius:4px;resize:vertical;"></textarea>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="historyList.length > 0">
+            <div style="display: flex; align-items: center; gap: 1rem; margin-top: 0.25rem;">
+              <button type="button" class="btn primary"
+                      :disabled="pdfSending || !smtpStatus?.configured"
+                      @click="sendExistingPdf()">
+                <span x-show="!pdfSending">📤 Send PDF</span>
+                <span x-show="pdfSending">Sending…</span>
+              </button>
+              <span x-show="pdfSendMsg" x-text="pdfSendMsg"
+                    :style="pdfSendMsg.startsWith('✅') ? 'color:var(--ok,green);font-size:0.9rem;' : 'color:var(--error,red);font-size:0.9rem;'"></span>
+            </div>
+          </template>
+        </div>
+
       </div>
     </section>
 

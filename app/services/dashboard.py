@@ -271,9 +271,9 @@ def net_worth_statement() -> dict[str, Any]:
     re_total = float(re_rows["market_value"].sum())
     aug = networth.copy()
     if re_total > 0:
-        # PARITY: Streamlit adds real estate to the latest month only, so the statement's change
-        # figures include the whole real-estate value. (The KPI cards add it to every month.)
-        aug.at[aug.index[-1], "total"] += re_total
+        # Add real estate to every month so the month-over-month delta only reflects
+        # changes in financial account values — matching the Trend chart behaviour.
+        aug["total"] = aug["total"] + re_total
 
     current = float(aug["total"].iloc[-1])
     mom = current - float(aug["total"].iloc[-2])

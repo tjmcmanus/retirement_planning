@@ -610,9 +610,14 @@ def calculate_charitable(tool_type: str, params: dict[str, Any]) -> dict[str, An
     payout_rate = float(params.get("payout_rate", 0.06))
     term = int(params.get("term_years", 20))
     donor_age = int(params.get("donor_age", 65))
-    donor_tax_rate = float(params.get("donor_tax_rate", 0.24))
+    donor_tax_rate = float(params.get("donor_tax_rate", params.get("marginal_rate", 0.24)))
     growth = float(params.get("growth_rate", 0.07))
     discount = float(params.get("discount_rate", 0.04))
+
+    cost_basis = float(params.get("cost_basis", 0))
+    # Derive LTCG rate from ordinary marginal rate (IRS bracket mapping)
+    ltcg_rate = 0.20 if donor_tax_rate >= 0.37 else (0.15 if donor_tax_rate >= 0.22 else 0.0)
+    cap_gains_tax_saved = max(0.0, (asset_val - cost_basis) * ltcg_rate)
 
     if tool_type == "crut":
         res = calculate_crt_crut(
@@ -625,6 +630,7 @@ def calculate_charitable(tool_type: str, params: dict[str, Any]) -> dict[str, An
         )
         return {
             "charitable_deduction": res.initial_tax_deduction,
+            "capital_gains_tax_saved": cap_gains_tax_saved,
             "total_income_to_donor": res.total_income_received,
             "remainder_to_charity": res.charitable_remainder,
             "effective_tax_savings": res.effective_tax_savings,
@@ -643,6 +649,7 @@ def calculate_charitable(tool_type: str, params: dict[str, Any]) -> dict[str, An
         )
         return {
             "charitable_deduction": res.initial_tax_deduction,
+            "capital_gains_tax_saved": cap_gains_tax_saved,
             "total_income_to_donor": res.total_income_received,
             "remainder_to_charity": res.charitable_remainder,
             "effective_tax_savings": res.effective_tax_savings,

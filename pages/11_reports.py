@@ -16,6 +16,8 @@ import time
 # Import reporting components
 from components.reporting import (
     ReportBuilder,
+    EmailSender,
+    SMTPConfigError,
     get_template_manager,
 )
 from components.shared import init_page_minimal
@@ -44,7 +46,7 @@ st.markdown("Generate professional PDF reports for your retirement plan")
 # Create tabs
 tab1, tab2, tab3, tab4 = st.tabs([
     "📝 Generate Report",
-    "📅 Scheduled Reports",
+    "📧 Email Delivery",
     "📊 Report History",
     "📋 Expense & Healthcare",
 ])
@@ -271,30 +273,134 @@ with tab1:
                 st.exception(e)
 
 # ============================================================================
-# TAB 2: Scheduled Reports
+# TAB 2: Email Delivery
 # ============================================================================
 with tab2:
-    st.header("Scheduled Reports")
-    st.info("📅 Email scheduling feature coming soon!")
-    
-    st.markdown("""
-    ### Planned Features:
-    
-    - **Automated Report Generation**: Schedule reports to be generated automatically
-    - **Email Delivery**: Receive reports via email on a schedule
-    - **Multiple Recipients**: Send reports to family members or advisors
-    - **Flexible Scheduling**: Daily, weekly, monthly, quarterly, or annually
-    - **Custom Templates**: Use different templates for different schedules
-    
-    This feature will be available in the next update.
-    """)
-    
-    # Placeholder for future implementation
-    with st.expander("🔧 Configuration Preview"):
-        st.selectbox("Report Template", ["Comprehensive", "Executive Summary"])
-        st.selectbox("Frequency", ["Monthly", "Quarterly", "Annually"])
-        st.multiselect("Recipients", ["user@example.com"])
-        st.button("Save Schedule", disabled=True)
+    st.header("📧 Email Delivery")
+    st.markdown(
+        "Send a generated report to one or more recipients via Gmail SMTP. "
+        "Email delivery requires SMTP configuration — reports are sent through Gmail."
+    )
+
+    # ----------------------------------------------------------------
+    # SMTP configuration notice
+    # ----------------------------------------------------------------
+    with st.expander("⚙️ Gmail SMTP Setup Instructions", expanded=False):
+        st.markdown("""
+**Email delivery uses Gmail SMTP with an App Password.**
+Your regular Google account password will *not* work here.
+
+**Steps to get a Gmail App Password:**
+1. Enable **2-Step Verification** on your Google account at [myaccount.google.com/security](https://myaccount.google.com/security).
+2. Go to [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+3. Create a new App Password — choose *Mail* / *Other (custom name)*.
+4. Copy the 16-character password Google shows you.
+5. Add these lines to your `.env` file (see `.env.example`):
+
+```
+GMAIL_SENDER=you@gmail.com
+GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+```
+
+The app will read those values automatically on the next restart.
+        """)
+
+    # ----------------------------------------------------------------
+    # Check current SMTP configuration status
+    # ----------------------------------------------------------------
+    _sender_obj = EmailSender()
+    _smtp_ready = _sender_obj.is_configured()
+
+    if _smtp_ready:
+        st.success(
+            f"✅ Gmail SMTP configured — sending as **{_sender_obj.sender}** "
+            f"via {_sender_obj.smtp_host}:{_sender_obj.smtp_port}"
+        )
+    else:
+        st.warning(
+            "⚠️ Gmail SMTP is not configured. "
+            "Set `GMAIL_SENDER` and `GMAIL_APP_PASSWORD` in your `.env` file to enable email delivery. "
+            "See the setup instructions above."
+        )
+
+    st.divider()
+
+    # ----------------------------------------------------------------
+    # Email delivery form
+    # ----------------------------------------------------------------
+    st.subheader("Send a Report via Email")
+
+    # Pick a report to send from already-generated files
+    import settings as _settings
+    _report_dir = _settings.data_path("generated_reports")
+    _pdf_files = sorted(
+        _report_dir.glob("*.pdf"),
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    ) if _report_dir.exists() else []
+
+    if not _pdf_files:
+        st.info("No generated reports found. Generate a report in the **Generate Report** tab first.")
+    else:
+        _pdf_names = [f.name for f in _pdf_files]
+        selected_pdf_name = st.selectbox(
+            "Report to send",
+            options=_pdf_names,
+            help="Choose from your previously generated PDF reports",
+        )
+        selected_pdf_path = _report_dir / selected_pdf_name
+
+        email_recipients_raw = st.text_input(
+            "Recipients",
+            placeholder="alice@example.com, bob@example.com",
+            help="Comma-separated list of email addresses",
+        )
+
+        email_subject = st.text_input(
+            "Subject",
+            value=f"Retirement Report: {selected_pdf_name.replace('_', ' ').replace('.pdf', '')}",
+        )
+
+        email_body = st.text_area(
+            "Message body",
+            value=(
+                "Please find your retirement planning report attached.\n\n"
+                "This report was generated by your Retirement Planning application."
+            ),
+            height=120,
+        )
+
+        send_button = st.button(
+            "📤 Send Report",
+            type="primary",
+            disabled=not _smtp_ready,
+            help="Configure Gmail SMTP in your .env file to enable sending" if not _smtp_ready else "",
+        )
+
+        if send_button:
+            _recipients = [r.strip() for r in email_recipients_raw.split(",") if r.strip()]
+            if not _recipients:
+                st.error("Please enter at least one recipient email address.")
+            else:
+                try:
+                    with st.spinner("Sending email…"):
+                        _sender_obj.send_report(
+                            recipients=_recipients,
+                            subject=email_subject,
+                            body=email_body,
+                            pdf_path=str(selected_pdf_path),
+                        )
+                    st.success(
+                        f"✅ Report sent successfully to: {', '.join(_recipients)}"
+                    )
+                except SMTPConfigError as exc:
+                    st.error(f"❌ SMTP configuration error: {exc}")
+                except FileNotFoundError as exc:
+                    st.error(f"❌ {exc}")
+                except Exception as exc:
+                    st.error(f"❌ Failed to send email: {exc}")
 
 # ============================================================================
 # TAB 3: Report History

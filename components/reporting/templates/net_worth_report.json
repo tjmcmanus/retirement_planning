@@ -127,23 +127,10 @@
       }
     },
     {
-      "section_id": "market_stress_indicator",
-      "title": "Market Stress Indicators",
-      "enabled": true,
-      "order": 9,
-      "config": {
-        "include_stress_level": true,
-        "include_volatility_index": true,
-        "include_correlation_analysis": true,
-        "include_risk_metrics": true,
-        "show_historical_comparison": true
-      }
-    },
-    {
       "section_id": "performance_attribution",
       "title": "Performance Attribution",
       "enabled": true,
-      "order": 10,
+      "order": 9,
       "config": {
         "include_returns_by_account": true,
         "include_returns_by_asset_class": true,
@@ -156,7 +143,7 @@
       "section_id": "recommendations",
       "title": "Recommendations & Action Items",
       "enabled": true,
-      "order": 11,
+      "order": 10,
       "config": {
         "include_rebalancing_recommendations": true,
         "include_tax_optimization": true,

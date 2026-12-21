@@ -8,6 +8,7 @@ published on 127.0.0.1 only (see compose.yaml). Two cheap guards on top of that:
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.routes import router
+from app.services import email_scheduler
 
 WEB_DIR = Path(__file__).parent / "web"
 ALLOWED_HOSTS = [
@@ -26,7 +28,20 @@ ALLOWED_HOSTS = [
 ]
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
-app = FastAPI(title="Retirement Planning", docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    email_scheduler.start()
+    yield
+    email_scheduler.stop()
+
+
+app = FastAPI(
+    title="Retirement Planning",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+    lifespan=_lifespan,
+)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 

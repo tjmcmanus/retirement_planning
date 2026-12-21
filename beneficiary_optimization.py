@@ -314,20 +314,20 @@ def calculate_inherited_ira_10_year_rule(
     # Initial life expectancy for RMD calculation when owner died after RBD
     life_expectancy = get_life_expectancy(beneficiary_age, 'single') if owner_died_after_rbd else None
 
-    # Strategy when owner died before RBD: equal annual distributions to minimize bracket creep
-    annual_distribution_flat = initial_balance / 10
-
     annual_distributions = []
     balance = initial_balance
     total_taxes = 0.0
     remaining_le = life_expectancy  # decremented by 1 each year per IRS rules
 
     for year in range(1, 11):
+        beginning_balance = balance
+
         # Growth for the year
         growth = balance * annual_growth_rate
         balance += growth
 
         # Determine required distribution
+        years_remaining = 11 - year
         if year == 10:
             # Year 10: must distribute entire remaining balance
             distribution = balance
@@ -336,8 +336,8 @@ def calculate_inherited_ira_10_year_rule(
             distribution = min(balance / remaining_le, balance)
             remaining_le -= 1.0
         else:
-            # No annual RMD required; use equal-split strategy
-            distribution = min(annual_distribution_flat, balance)
+            # No annual RMD required; distribute balance evenly over remaining years
+            distribution = balance / years_remaining
 
         balance -= distribution
 
@@ -353,7 +353,7 @@ def calculate_inherited_ira_10_year_rule(
 
         annual_distributions.append({
             'year': year,
-            'beginning_balance': balance + distribution - growth,
+            'beginning_balance': beginning_balance,
             'growth': growth,
             'distribution': distribution,
             'tax': tax,

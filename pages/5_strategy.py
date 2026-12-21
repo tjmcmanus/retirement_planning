@@ -843,24 +843,39 @@ def create_monthly_execution_plan(
             )
             amounts.append(f"${q_p2:,.0f}")
 
-        # Trad → Brokerage replenishment — quarterly (Jan, Apr, Jul, Oct).
-        # The engine moves Traditional funds to the brokerage buffer when the brokerage
-        # balance falls below its target; spread evenly across the year.
-        # Shown in both modes (brokerage replenishment is independent of the strategy).
-        if trad_brok > 0 and month_num in [1, 4, 7, 10]:
-            q_brok = trad_brok / 4
-            # Attribute proportionally by balance size
-            p1_brok = q_brok * 0.70
-            p2_brok = q_brok * 0.30
-            actions.append(
-                f"📤 Trad→Brokerage — {person1_name} (IBM 401k → Schwab-8457)"
-            )
-            amounts.append(f"${p1_brok:,.0f}")
-            if p2_brok >= 500:
-                actions.append(
-                    f"📤 Trad→Brokerage — {person2_name} (Highmark 401k → Schwab-8457)"
-                )
-                amounts.append(f"${p2_brok:,.0f}")
+        # Trad → Brokerage replenishment.
+        # January Bracket-Fill mode: single January transfer for the full year.
+        # Standard mode: quarterly (Jan, Apr, Jul, Oct), spread evenly.
+        if trad_brok > 0:
+            if jan_bracket_enabled:
+                # Full-year transfer happens in January only.
+                if month_num == 1:
+                    p1_brok = trad_brok * 0.70
+                    p2_brok = trad_brok * 0.30
+                    actions.append(
+                        f"📤 Trad→Brokerage — {person1_name} (IBM 401k → Schwab-8457, full-year)"
+                    )
+                    amounts.append(f"${p1_brok:,.0f}")
+                    if p2_brok >= 500:
+                        actions.append(
+                            f"📤 Trad→Brokerage — {person2_name} (Highmark 401k → Schwab-8457, full-year)"
+                        )
+                        amounts.append(f"${p2_brok:,.0f}")
+            else:
+                # Quarterly spread (Jan, Apr, Jul, Oct).
+                if month_num in [1, 4, 7, 10]:
+                    q_brok = trad_brok / 4
+                    p1_brok = q_brok * 0.70
+                    p2_brok = q_brok * 0.30
+                    actions.append(
+                        f"📤 Trad→Brokerage — {person1_name} (IBM 401k → Schwab-8457)"
+                    )
+                    amounts.append(f"${p1_brok:,.0f}")
+                    if p2_brok >= 500:
+                        actions.append(
+                            f"📤 Trad→Brokerage — {person2_name} (Highmark 401k → Schwab-8457)"
+                        )
+                        amounts.append(f"${p2_brok:,.0f}")
 
         # Portfolio rebalancing (quarterly)
         if month_num in [3, 6, 9, 12]:
@@ -3560,11 +3575,22 @@ if phase == "📈 Accumulation (Pre-Retirement)":
                 key="accum_monthly_year"
             )
             
-            _jan_bracket_on = _acfg.get("tax_strategy", "use_january_bracket_fill_strategy", False)
+            from config import get_value_with_session_override as _gvso
+            _jan_bracket_on = _gvso(
+                "tax_strategy", "use_january_bracket_fill_strategy",
+                "use_january_bracket_fill_strategy", False,
+            )
             if _jan_bracket_on:
                 st.info("⚡ **January Bracket-Fill Strategy is enabled.** "
                         "January shows the full-year lump withdrawal + Roth conversion. "
                         "Quarterly Roth/Trad→Cash entries are replaced by the January action block.")
+            else:
+                st.info(
+                    "📅 **Showing standard quarterly withdrawal schedule.** "
+                    "To switch to a single January bracket-fill withdrawal instead, enable "
+                    "**January Bracket-Fill Strategy** in ⚙️ Settings → Tax Strategy."
+                )
+                st.page_link("pages/2_configuration.py", label="⚙️ Enable January Bracket-Fill Strategy", icon="⚙️")
 
             monthly_df = create_monthly_execution_plan(
                 accum_strategy_df, selected_year_monthly,
@@ -4332,11 +4358,22 @@ else:
                 key="withdrawal_monthly_year"
             )
             
-            _jan_bracket_on_w = _cfg.get("tax_strategy", "use_january_bracket_fill_strategy", False)
+            from config import get_value_with_session_override as _gvso_w
+            _jan_bracket_on_w = _gvso_w(
+                "tax_strategy", "use_january_bracket_fill_strategy",
+                "use_january_bracket_fill_strategy", False,
+            )
             if _jan_bracket_on_w:
                 st.info("⚡ **January Bracket-Fill Strategy is enabled.** "
                         "January shows the full-year lump withdrawal + Roth conversion. "
                         "Quarterly Roth/Trad→Cash entries are replaced by the January action block.")
+            else:
+                st.info(
+                    "📅 **Showing standard quarterly withdrawal schedule.** "
+                    "To switch to a single January bracket-fill withdrawal instead, enable "
+                    "**January Bracket-Fill Strategy** in ⚙️ Settings → Tax Strategy."
+                )
+                st.page_link("pages/2_configuration.py", label="⚙️ Enable January Bracket-Fill Strategy", icon="⚙️")
 
             monthly_df_w = create_monthly_execution_plan(
                 strategy_df_w, selected_year_monthly_w,

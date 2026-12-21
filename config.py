@@ -146,6 +146,10 @@ DEFAULT_CONFIG = {
         # When present, each year's rate takes precedence over both the global
         # roth_conversion_target and the stage-specific max conversion rate.
         "annual_conversion_overrides": {},
+        # January Bracket-Fill: single January lump withdrawal instead of quarterly BETR.
+        "use_january_bracket_fill_strategy": False,
+        "savings_safety_reserve": 0,
+        "use_60day_rollover_mechanics": True,
     },
     "charitable_giving": {
         "annual_charitable_giving": 0,
