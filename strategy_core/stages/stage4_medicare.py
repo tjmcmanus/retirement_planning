@@ -9,6 +9,8 @@ import logging
 from typing import Any, Optional
 from datetime import datetime
 
+from salt_cap import salt_cap_for
+
 from ..base_strategy import BaseLifeStageStrategy
 from ..interfaces import ITaxCalculator, IAccountManager
 from ..models import PortfolioBalances, YearlyStrategy
@@ -1421,7 +1423,7 @@ class Stage4Medicare(BaseLifeStageStrategy):
         _s4_daf_ded  = tax_result['daf_deductible_this_year']
         _s4_cf_new   = tax_result.get('daf_carryforward_new', 0.0)
         _s4_ded_type = tax_result.get('deduction_type', 'Standard')
-        _s4_salt     = min(10_000.0, state_tax + property_tax)
+        _s4_salt     = min(salt_cap_for(magi, year, filing_status), state_tax + property_tax)
         if _s4_daf_ded > 0 or daf_carryforward_prior > 0:
             self._log_daf_tax_strategy(
                 strategy=strategy,

@@ -577,7 +577,7 @@
                       <!-- SALT breakdown -->
                       <div class="f1040-row" style="margin-top:.3rem">
                         <div class="label">State &amp; Local Taxes (SALT)
-                          <span class="f1040-badge badge-ded">Sch A line 5, capped $10k</span>
+                          <span class="f1040-badge badge-ded" x-text="'Sch A line 5, capped ' + fmt$(decisions.data.summary.salt_cap)"></span>
                         </div>
                         <div class="amount deduct" x-text="'−' + fmt$(decisions.data.summary.salt)"></div>
                       </div>
@@ -603,10 +603,10 @@
                           <div class="amount" x-text="fmt$(decisions.data.summary.property_tax)"></div>
                         </div>
                       </template>
-                      <template x-if="(decisions.data.summary.state_tax + decisions.data.summary.property_tax) > 10000">
+                      <template x-if="(decisions.data.summary.state_tax + decisions.data.summary.property_tax) > decisions.data.summary.salt_cap">
                         <div class="f1040-row">
                           <div class="label indent" style="color:#f59e0b">└ SALT cap applied — excess disallowed</div>
-                          <div class="amount" style="color:#f59e0b" x-text="'+' + fmt$(decisions.data.summary.state_tax + decisions.data.summary.property_tax - 10000)"></div>
+                          <div class="amount" style="color:#f59e0b" x-text="'+' + fmt$(decisions.data.summary.state_tax + decisions.data.summary.property_tax - decisions.data.summary.salt_cap)"></div>
                         </div>
                       </template>
 

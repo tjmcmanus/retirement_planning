@@ -842,8 +842,8 @@ class BaseLifeStageStrategy(ILifeStageStrategy):
                 lines.append('All available charitable deduction used this year — no carryforward.')
 
         salt_detail = f'State income tax ${state_tax:,.0f} + property tax ${property_tax:,.0f}'
-        if state_tax + property_tax > 10_000:
-            salt_detail += f' (capped at $10,000 — ${state_tax + property_tax - 10_000:,.0f} disallowed)'
+        if state_tax + property_tax > salt + 0.005:    # salt is already limited to the year's cap
+            salt_detail += f' (capped at ${salt:,.0f} — ${state_tax + property_tax - salt:,.0f} disallowed)'
         lines.append(f'SALT: ${salt:,.0f} ({salt_detail}).')
 
         if using_itemized:

@@ -8,6 +8,8 @@ Handles the surviving spouse stage after one spouse has passed away.
 import logging
 from typing import Any, Optional, Tuple
 
+from salt_cap import salt_cap_for
+
 from ..base_strategy import BaseLifeStageStrategy
 from ..interfaces import ITaxCalculator, IAccountManager
 from ..models import PortfolioBalances, YearlyStrategy
@@ -355,7 +357,7 @@ class Stage7SurvivingSpouse(BaseLifeStageStrategy):
         _s7_cf_prior = float(kwargs.get('daf_carryforward_prior', 0.0))
         _s7_cf_new   = tax_result.get('daf_carryforward_new', 0.0)
         _s7_ded_type = tax_result.get('deduction_type', 'Standard')
-        _s7_salt     = min(10_000.0, state_tax + _property_tax)
+        _s7_salt     = min(salt_cap_for(magi, year, filing_status), state_tax + _property_tax)
         if _daf_deductible_s7 > 0 or _s7_cf_prior > 0:
             self._log_daf_tax_strategy(
                 strategy=strategy,

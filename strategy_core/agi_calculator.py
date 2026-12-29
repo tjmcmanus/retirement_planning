@@ -5,7 +5,7 @@ Implements the correct IRC-compliant AGI calculation order:
   1. Gross Ordinary Income = Traditional + Roth Conversion + Brokerage Basis
   2. Pre-deduction AGI = Gross Ordinary + LTCG
   3. DAF 30% limit = 30% × Pre-deduction AGI
-  4. Deduction = max(Itemized, Standard) where Itemized = DAF (capped) + SALT (capped $10k)
+  4. Deduction = max(Itemized, Standard) where Itemized = DAF (capped) + SALT (capped, MAGI phaseout)
   5. Taxable Ordinary = Gross Ordinary − Deduction
   6. LTCG stacks on top of Taxable Ordinary for LTCG bracket calculation
 
@@ -23,6 +23,8 @@ LTCG key points:
 
 import logging
 from typing import Dict, Tuple, Optional
+
+from salt_cap import salt_cap_for
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +128,7 @@ class AGICalculator:
           - Excess carries forward
 
         STEP 4: Itemized vs. Standard Deduction
-          - Itemized = DAF deductible + SALT (capped $10k)
+          - Itemized = DAF deductible + SALT (capped by salt_cap_for: MAGI phaseout)
           - Standard = age-adjusted per IRS tables
           - Use max of two
 
@@ -259,7 +261,8 @@ class AGICalculator:
         
         # Calculate state income tax estimate for SALT
         state_income_estimate = gross_ordinary * pa_rate
-        salt = min(state_income_estimate + property_tax, 10000)  # SALT capped at $10k
+        salt = min(state_income_estimate + property_tax,
+                   salt_cap_for(agi_pre_deduction, year, filing_status))  # SALT capped (MAGI phaseout)
         
         # Itemized deduction = DAF (capped) + SALT (capped)
         itemized_deduction = daf_deductible_this_year + salt

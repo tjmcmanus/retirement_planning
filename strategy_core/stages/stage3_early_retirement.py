@@ -9,6 +9,8 @@ import logging
 from typing import Any, Optional
 from datetime import datetime
 
+from salt_cap import salt_cap_for
+
 from ..base_strategy import BaseLifeStageStrategy
 from ..interfaces import ITaxCalculator, IAccountManager
 from ..models import PortfolioBalances, YearlyStrategy
@@ -1799,7 +1801,8 @@ class Stage3EarlyRetirement(BaseLifeStageStrategy):
         _daf_ded    = tax_result.get('daf_deductible_this_year', 0.0)
         _cf_prior   = daf_carryforward_prior
         _cf_new     = tax_result.get('daf_carryforward_new', 0.0)
-        _salt       = min(10_000.0, state_tax + property_tax)
+        _salt_cap   = salt_cap_for(magi, year, filing_status)
+        _salt       = min(_salt_cap, state_tax + property_tax)
 
         # DAF tax strategy card — new contribution and/or carryforward active
         if _daf_ded > 0 or _cf_prior > 0:
@@ -1830,7 +1833,7 @@ class Stage3EarlyRetirement(BaseLifeStageStrategy):
                 f'DAF deductible this year: ${_daf_ded:,.0f} '
                 f'({"new contribution" if daf_contribution > 0 else "prior carryforward"}'
                 f'{f" + ${_cf_prior:,.0f} carryforward" if _cf_prior > 0 and daf_contribution > 0 else ""}). '
-                f'SALT: ${_salt:,.0f} (state tax ${state_tax:,.0f} + property tax ${property_tax:,.0f}, capped $10k). '
+                f'SALT: ${_salt:,.0f} (state tax ${state_tax:,.0f} + property tax ${property_tax:,.0f}, capped ${_salt_cap:,.0f}). '
                 f'Total itemized: ${_daf_ded + _salt:,.0f} vs standard deduction: ${std_deduction:,.0f}. '
                 + (f'Remaining DAF carryforward to future years: ${_cf_new:,.0f}. ' if _cf_new > 0 else '')
                 + 'Note: "Standard Deduction Optimization" above describes Roth conversion sizing '

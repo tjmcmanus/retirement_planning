@@ -209,3 +209,51 @@ button.danger:hover { background:#a40e26; }
 .guide h1, .guide h2, .guide h3 { font-size:1rem; margin:.8rem 0 .3rem; }
 hr { border:0; border-top:1px solid var(--line); margin:2rem 0 1rem; }
 .kpi-value.up { color:var(--up); } .kpi-value.down { color:var(--down); }
+
+/* ---- Tax Planner: form view (Form 1040 / Schedule A / state) ---- */
+.formgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:1rem; align-items:start; margin-bottom:1rem; }
+.taxform { background:#fffdf5; border:1px solid #c9c2a8; border-top:4px solid #3b3a36; border-radius:4px; padding:.5rem .9rem .75rem; }
+.taxform h3 { margin:.25rem 0 .1rem; font-size:1rem; letter-spacing:.02em; }
+.taxform .formsub { margin:0 0 .5rem; font-size:.8rem; color:var(--muted); }
+.taxform .formhead { font-size:.75rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:.7rem 0 .15rem; border-bottom:1px solid #c9c2a8; }
+.frow { display:flex; align-items:center; gap:.6rem; padding:.18rem 0; border-bottom:1px dotted #d9d3bc; }
+.frow .lineno { flex:0 0 2.6rem; font-weight:700; font-size:.8rem; color:#3b3a36; background:#eceadd; border-radius:3px; text-align:center; padding:0 .2rem; min-height:1.1rem; }
+.frow .lineno:empty { background:none; }
+.frow label { flex:1; display:flex; justify-content:space-between; align-items:center; gap:.6rem; font-size:.9rem; }
+.frow input[type=number], .frow select { width:9rem; text-align:right; background:#fff; border:1px solid #b9b293; border-radius:3px; padding:.2rem .35rem; font:inherit; }
+.frow select { text-align:left; width:auto; max-width:15rem; }
+.frow .flabel { flex:1; font-size:.9rem; }
+.frow .fval { font-variant-numeric:tabular-nums; font-weight:600; min-width:7rem; text-align:right; }
+.frow.bold .flabel, .frow.bold .fval { font-weight:700; }
+.frow.bold { border-bottom:1px solid #8a8466; background:#f5f2e3; }
+.frow.zero .flabel, .frow.zero .fval { color:#a6a28d; font-weight:400; }
+.taxform .formnote { margin:.4rem 0 0; font-size:.8rem; color:var(--muted); }
+
+/* ---- Tax Planner: Tax Summary card (same look as the Strategy page's Tax Summary) ---- */
+.tsum { border:1px solid var(--line); border-radius:6px; overflow:hidden; font-size:.85rem; margin-bottom:1.25rem; }
+.tsum-header { background:#1e3a5f; color:#fff; padding:.5rem 1rem; font-size:.8rem; font-weight:600; display:flex; justify-content:space-between; }
+.tsum-header span:last-child { opacity:.75; font-weight:400; }
+.tsum-section { padding:.5rem 0; border-bottom:1px solid var(--line); }
+.tsum-section:last-child { border-bottom:none; }
+.tsum-section:has(+ .tsum-section.sub) { border-bottom:none; }
+.tsum-section.sub { border-top:1px dashed var(--line); padding-top:.35rem; }
+.tsum-title { font-size:.7rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); padding:.2rem 1rem .35rem; }
+.tsum-row { display:flex; justify-content:space-between; align-items:baseline; padding:.22rem 1rem; gap:.5rem; }
+.tsum-row .label { flex:1; min-width:0; }
+.tsum-row .label.indent { padding-left:1rem; color:var(--muted); font-size:.8rem; }
+.tsum-row .label.indent::before { content:"\2514\00a0"; }
+.tsum-row .label em { font-size:.75rem; color:var(--muted); }
+.tsum-row .amount { font-variant-numeric:tabular-nums; text-align:right; min-width:7rem; }
+.tsum-row.bold .label, .tsum-row.bold .amount { font-weight:600; }
+.tsum-row .amount.deduct { color:#ef4444; }
+.tsum-row.total { background:#f0f7ff; border-top:2px solid #3b82d4; font-weight:700; font-size:.92rem; }
+.tsum-row.tax { background:#fef9ec; font-weight:600; }
+.tsum-row.tone-good { background:#f0fdf4; color:#16a34a; }
+.tsum-row.tone-info { background:#f0f7ff; color:#0369a1; }
+.tsum-row.tone-warn, .tsum-row.tone-warn .label.indent { color:#f59e0b; }
+.tsum-badge { display:inline-block; font-size:.65rem; font-weight:600; padding:1px 5px; border-radius:3px; margin-left:.4rem; vertical-align:middle; }
+.tsum-badge.taxable { background:#fee2e2; color:#991b1b; }
+.tsum-badge.exempt { background:#d1fae5; color:#065f46; }
+.tsum-badge.partial { background:#fef3c7; color:#92400e; }
+.tsum-badge.ded { background:#e0e7ff; color:#3730a3; }
+.tsum-badge.state { background:#e0f2fe; color:#075985; }

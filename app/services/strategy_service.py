@@ -21,6 +21,7 @@ import pandas as pd
 
 import app_cache
 from config import get_config_manager, reload_config
+from salt_cap import salt_cap_for
 from strategy import build_withdrawal_strategy_display
 
 END_YEAR_DEFAULT = 2050
@@ -197,7 +198,7 @@ def decision_log(
     except Exception:
         pass
 
-    # Property tax for SALT calculation (State + Property Tax, capped at $10k)
+    # Property tax for SALT calculation (State + Property Tax, capped by the year's MAGI-phased-out SALT cap)
     property_tax = 0.0
     try:
         property_tax = float(
@@ -207,7 +208,8 @@ def decision_log(
         pass
 
     state_tax_val = amount("State Tax")
-    salt = min(10_000.0, state_tax_val + property_tax)
+    salt_cap = salt_cap_for(amount("MAGI"), year, filing_status)
+    salt = min(salt_cap, state_tax_val + property_tax)
 
     # DAF fields — new contribution, prior carryforward, engine-computed deductible
     agi_val = amount("AGI")
@@ -359,6 +361,7 @@ def decision_log(
             "std_deduction": std_deduction,
             "property_tax": property_tax,
             "salt": salt,
+            "salt_cap": salt_cap,
             "total_itemized": total_itemized,
             "using_itemized": using_itemized,
             "irmaa_lookback": irmaa_lookback,

@@ -106,6 +106,155 @@ def test_planner_capital_gains_tax_prepaid_and_cash(adv):
     assert c["Cash & Broker"]["New Cash"]["value"] == 15_112                # 100k - 4,500 - 7,500 - 1,900 - 72,988 + 2,000
 
 
+def test_planner_prepaid_state_reduces_state_owed_and_cash_not_total_liability(adv):
+    _, base = _planner(adv, roth_amount=10_000)
+    _, c = _planner(adv, roth_amount=10_000, prepaid_state=1_000)
+    assert c["Taxes Owed"]["State Tax"]["value"] == 2_000            # 3,000 estimate - 1,000 prepaid
+    assert c["Taxes Owed"]["Quarterly State"]["value"] == 500
+    assert c["Cash & Broker"]["New Cash"]["value"] == 89_400         # 88,400 + 1,000 already paid
+    assert c["Taxes Owed"]["Effective Tax Rate"]["value"] == base["Taxes Owed"]["Effective Tax Rate"]["value"]
+
+
+def _summary(out):
+    """Tax Summary rows keyed by label (the same label can repeat under Federal and State; the later one wins)."""
+    return {r["label"]: r for sec in out["summary"]["sections"] for r in sec["rows"]}
+
+
+def _fed_state_rows(out):
+    rows = [r for sec in out["summary"]["sections"] if sec["title"] == "Tax Summary" for r in sec["rows"]]
+    i = next(n for n, r in enumerate(rows) if r["label"] == "State Income Tax")
+    return {r["label"]: r["value"] for r in rows[:i]}, {r["label"]: r["value"] for r in rows[i:]}
+
+
+def test_planner_summary_income_deductions_and_taxes(adv):
+    out, _ = _planner(adv, roth_amount=10_000, prepaid=1_000, prepaid_state=1_000)
+    r = _summary(out)
+    assert out["summary"]["year"] == 2026
+    assert [s["title"] for s in out["summary"]["sections"]] == ["Income", "Deductions", "Schedule A \u2014 Itemized Deductions", "Tax Summary"]
+    assert r["Wages & Salary"]["value"] == 100_000 and r["Roth Conversion (Trad \u2192 Roth)"]["value"] == 10_000
+    assert "Taxable Interest" not in r and "Social Security Benefits (gross)" not in r      # zero rows are left out
+    assert r["Adjusted Gross Income (AGI)"]["value"] == 110_000
+    assert r["Standard Deduction"]["value"] == 34_200 and r["Taxable Income"]["value"] == 75_800
+    assert r["Total Tax Burden"]["value"] == pytest.approx(8_600 + 3_000)
+    fed, state = _fed_state_rows(out)
+    assert fed["Federal Income Tax"] == 8_600 and fed["Less: estimated payments"] == 1_000
+    assert fed["Balance due"] == 7_600 and fed["Next quarterly payment (Form 1040-ES)"] == 1_900
+    assert state["State Income Tax"] == 3_000 and state["Less: estimated payments"] == 1_000
+    assert state["Balance due"] == 2_000 and state["Next quarterly payment"] == 500
+
+
+def test_planner_next_quarterly_payment_is_zero_when_there_is_a_refund(adv):
+    out, c = _planner(adv, roth_amount=10_000, prepaid=20_000, prepaid_state=5_000)
+    fed, state = _fed_state_rows(out)
+    assert fed["Refund"] == 11_400 and fed["Next quarterly payment (Form 1040-ES)"] == 0
+    assert state["Overpayment"] == 2_000 and state["Next quarterly payment"] == 0
+    assert c["Taxes Owed"]["Quarterly Fed"]["value"] == 0 and c["Taxes Owed"]["Quarterly State"]["value"] == 0
+
+
+def test_planner_state_tax_and_property_tax_are_schedule_a_line_5_capped(adv):
+    out, _ = _planner(adv, roth_amount=10_000)                  # 3,000 state + 5,000 property tax (example config)
+    r = _summary(out)
+    assert r["State & Local Taxes (SALT)"]["value"] == 8_000 and r["State income tax"]["value"] == 3_000
+    assert r["Property tax"]["value"] == 5_000 and "SALT cap applied \u2014 excess disallowed" not in r
+    assert r["Total Itemized Deductions"]["value"] == 8_000
+    assert r["Taxable Income"]["value"] == 75_800                 # itemized 8,000 is below the standard deduction
+    assert r["\u26a0 Itemized < standard \u2014 standard deduction used"]["text"] == "$26,200 below std"
+    assert out["warnings"] == []
+
+    # 2026 cap is 40,400 below 505,000 MAGI, so state 6,000 + property 5,000 is fully deductible
+    out, c = _planner(adv, wages=200_000, roth_amount=10_000, other_itemized=40_000)
+    r = _summary(out)
+    assert r["State & Local Taxes (SALT)"]["value"] == 11_000
+    assert "SALT cap applied \u2014 excess disallowed" not in r
+    assert r["Other Itemized Deductions"]["value"] == 40_000 and r["Total Itemized Deductions"]["value"] == 51_000
+    assert r["\u2713 Itemizing saves over standard deduction"]["value"] == 16_800   # 51,000 - 34,200
+    assert r["Taxable Income"]["value"] == 159_000
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == 51_000
+
+
+def test_planner_salt_cap_phases_out_to_the_floor_at_high_income(adv):
+    # MAGI ~1.51M is past the 2026 breakeven (606,333), so the cap is the 10,000 floor: 45,000 state + 5,000 property
+    out, _ = _planner(adv, wages=1_500_000, roth_amount=10_000)
+    r = _summary(out)
+    assert r["State & Local Taxes (SALT)"]["value"] == 10_000
+    assert r["SALT cap applied \u2014 excess disallowed"]["value"] == 40_000
+
+
+def test_planner_summary_daf_cap_and_carryforward_rows(adv):
+    out, _ = _planner(adv, wages=200_000, roth_amount=10_000, charitable=80_000, cash_contributions=5_000)
+    r = _summary(out)
+    assert r["DAF Contribution (gifted this year)"]["badge"]["text"] == "Sch A line 12"     # securities
+    assert r["30% of AGI limit (IRC \u00a7170)"]["value"] == pytest.approx(63_000)
+    assert r["Deductible this year"]["value"] == pytest.approx(63_000)
+    assert r["Remaining carryforward (carries to next year)"]["value"] == pytest.approx(17_000)
+    assert r["Cash Gifts"]["value"] == 5_000
+    out, _ = _planner(adv, wages=200_000, roth_amount=10_000, charitable=10_000, daf_type="cash")
+    assert _summary(out)["DAF Contribution (gifted this year)"]["badge"]["text"] == "Sch A line 11"
+
+
+def test_planner_ira_basis_pro_rata_partial_conversion(adv):
+    # 500,000 traditional balance with 250,000 basis (50%): converting 60,000 is 30,000 taxable, 30,000 basis used.
+    out, c = _planner(adv, roth_amount=60_000, ira_basis=250_000)
+    r = _summary(out)
+    assert c["Ordinary Income"]["AGI"]["value"] == 130_000                  # 100,000 wages + 30,000 taxable conversion
+    assert r["Tax-free share (basis / balance)"]["value"] == 50
+    assert r["Roth Conversion (gross)"]["value"] == 60_000 and r["Basis in conversion (not taxed)"]["value"] == 30_000
+    assert r["Roth Conversion (Trad \u2192 Roth)"]["value"] == 30_000          # the Income row is the taxable part
+    assert r["Basis used this year"]["value"] == 30_000
+    assert r["Remaining basis (carries to next year)"]["value"] == 220_000
+    assert c["Roth"]["Conversion"]["value"] == 60_000 and c["Roth"]["New Roth Balance"]["value"] == 260_000    # gross lands in the Roth
+    assert c["Traditional"]["New Trad Balance"]["value"] == 440_000
+    assert c["Traditional"]["IRA Basis Carried Forward"]["value"] == 220_000
+
+
+def test_planner_whole_conversion_taxable_part_is_gross_minus_basis(adv):
+    bal = {"cash": 100_000.0, "traditional": 273_000.0, "roth": 200_000.0, "taxable": 300_000.0}
+    out = adv.tax_planner(**{**PLANNER, "roth_amount": 273_000, "ira_basis": 53_000}, balances=bal)
+    r = _summary(out)
+    assert r["Roth Conversion (Trad \u2192 Roth)"]["value"] == pytest.approx(220_000)     # 273,000 - 53,000
+    assert r["Basis used this year"]["value"] == pytest.approx(53_000)
+    assert r["Remaining basis (carries to next year)"]["value"] == pytest.approx(0)
+
+
+def test_planner_ira_balance_excludes_401k_from_the_pro_rata_denominator(adv):
+    bal = {"cash": 100_000.0, "traditional": 5_822_677.0, "roth": 200_000.0, "taxable": 300_000.0}   # snapshot includes 401(k)s
+    plan = {**PLANNER, "roth_amount": 280_000, "ira_basis": 60_000}
+    r = _summary(adv.tax_planner(**plan, balances=bal))                                            # no IRA-only balance: snapshot used
+    assert r["Basis in conversion (not taxed)"]["value"] == pytest.approx(280_000 * 60_000 / 5_822_677)
+    r = _summary(adv.tax_planner(**plan, ira_balance=400_000, balances=bal))                       # 15% tax-free share
+    assert r["Traditional IRA balance before distributions & conversion"]["value"] == 400_000
+    assert r["Tax-free share (basis / balance)"]["value"] == pytest.approx(15)
+    assert r["Basis in conversion (not taxed)"]["value"] == pytest.approx(42_000)
+    assert r["Roth Conversion (Trad \u2192 Roth)"]["value"] == pytest.approx(238_000)
+    with pytest.raises(ValueError):
+        adv.tax_planner(**plan, ira_balance=50_000, balances=bal)                                  # basis must fit the IRA balance
+
+
+def test_planner_ira_basis_applies_to_distributions_too_and_never_exceeds_the_basis(adv):
+    out, c = _planner(adv, roth_amount=60_000, trad_dist=10_000, ira_basis=250_000)
+    r = _summary(out)
+    assert r["Taxable distributions"]["value"] == 5_000
+    assert c["Ordinary Income"]["AGI"]["value"] == 135_000                  # 100,000 + 5,000 + 30,000
+    assert r["Basis used this year"]["value"] == 35_000 and r["Remaining basis (carries to next year)"]["value"] == 215_000
+    assert c["Cash & Broker"]["New Broker"]["value"] == 310_000             # the whole 10,000 distribution leaves the IRA
+
+
+def test_planner_auto_conversion_grosses_up_the_taxable_amount_for_basis(adv):
+    _, plain = _planner(adv)
+    _, based = _planner(adv, ira_basis=250_000)                             # 50% tax-free share
+    taxable = plain["Roth"]["Conversion"]["value"]
+    assert based["Ordinary Income"]["AGI"]["value"] == plain["Ordinary Income"]["AGI"]["value"]   # same bracket is filled
+    assert based["Roth"]["Conversion"]["value"] == pytest.approx(2 * taxable)
+
+
+def test_planner_without_basis_has_no_form_8606_section_and_basis_must_fit_the_balance(adv):
+    out, c = _planner(adv, roth_amount=10_000)
+    assert not [s for s in out["summary"]["sections"] if "8606" in s["title"]]
+    assert "IRA Basis Carried Forward" not in c["Traditional"]
+    with pytest.raises(ValueError):
+        adv.tax_planner(**{**PLANNER, "ira_basis": 500_000}, balances=BAL)
+
+
 def test_planner_short_term_gains_listed_only_when_positive(adv):
     _, c = _planner(adv, roth_amount=10_000, stcg=1)
     assert "ST Cap Gains" in c["Ordinary Income"]
@@ -116,9 +265,9 @@ def test_planner_short_term_gains_listed_only_when_positive(adv):
 def test_planner_max_daf_cash_uses_sixty_percent_of_income(adv):
     out, c = _planner(adv, roth_amount=10_000, maxdaf="Y", daf_type="cash", wages=200_000)
     assert c["Taxes Owed"]["DAF"]["value"] == 126_000                       # 60% of 210,000
-    assert c["Ordinary Income"]["Taxable Ordinary Income"]["value"] == 84_000   # itemising: the DAF replaces the standard deduction
+    assert c["Ordinary Income"]["Taxable Ordinary Income"]["value"] == 73_000   # itemising: the DAF + 11,000 SALT replace the standard deduction
     assert c["Ordinary Income"]["AGI"]["value"] == 210_000
-    assert c["Taxes Owed"]["Income Tax"]["value"] == 9_584                  # 2,480 + 12% * 59,200
+    assert c["Taxes Owed"]["Income Tax"]["value"] == 8_264                  # 2,480 + 12% * 48,200
     assert c["Cash & Broker"]["New Broker"]["value"] == 174_000             # 300k - 126k
 
 
@@ -296,14 +445,14 @@ def test_planner_custom_daf_within_limit_on_full_agi_is_accepted(adv):
     out, c = _planner(adv, wages=100_000, ltcg=100_000, charitable=50_000, roth_amount=1)      # 30% of ~200k = 60k
     assert c["Taxes Owed"]["DAF"]["value"] == 50_000
     assert not [w for w in out["warnings"] if "exceeds" in w]
-    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == 50_000
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == 61_000     # 50,000 DAF + 11,000 SALT (3% state tax + 5,000 property tax, under the 2026 cap)
 
 
 def test_planner_daf_over_the_limit_is_capped_with_a_carryforward_warning(adv):
     out, c = _planner(adv, wages=200_000, charitable=80_000, roth_amount=1)                    # 30% of 200,001 = 60,000
     assert c["Taxes Owed"]["DAF"]["value"] == 80_000                                           # the gift is still made
     assert any("carries forward" in w and "DAF" in w for w in out["warnings"])
-    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(60_000.3, abs=0.5)   # ...but the deduction is capped
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(71_000.3, abs=0.5)   # ...but the deduction is capped (+ 11,000 SALT)
 
 
 def test_planner_cash_contributions_are_editable_with_a_max_daf(adv):
@@ -311,14 +460,14 @@ def test_planner_cash_contributions_are_editable_with_a_max_daf(adv):
     _, c = _planner(adv, wages=200_000, maxdaf="Y", cash_contributions=20_000, roth_amount=1)
     assert c["Taxes Owed"]["Cash Contributions"]["value"] == 20_000
     assert c["Taxes Owed"]["DAF"]["value"] == pytest.approx(0.30 * 200_001)
-    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(0.30 * 200_001 + 20_000)
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(0.30 * 200_001 + 20_000 + 11_000)       # + SALT
 
 
 def test_planner_cash_gifts_and_cash_daf_share_the_60_percent_limit(adv):
     out, c = _planner(adv, wages=100_000, maxdaf="Y", daf_type="cash", cash_contributions=30_000, roth_amount=1)
     # AGI 100,001: 60% = 60,001 total; the cash gifts use 30,000 so the DAF is limited to the remaining ~30,001
     assert c["Taxes Owed"]["DAF"]["value"] == pytest.approx(0.60 * 100_001 - 30_000)
-    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(0.60 * 100_001)
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == pytest.approx(0.60 * 100_001 + 8_000)    # + SALT: 3,000 state + 5,000 property tax
 
 
 def test_planner_other_itemized_deductions_only_count_when_they_beat_the_standard_deduction(adv):
@@ -326,14 +475,14 @@ def test_planner_other_itemized_deductions_only_count_when_they_beat_the_standar
     assert small["Ordinary Income"]["Standard Deduction"]["value"] == 34_200
     assert any("below the standard deduction" in w for w in out["warnings"])
     _, big = _planner(adv, wages=100_000, other_itemized=40_000, roth_amount=1)
-    assert big["Ordinary Income"]["Itemized Deductions"]["value"] == 40_000
-    assert big["Ordinary Income"]["Taxable Ordinary Income"]["value"] == pytest.approx(60_001)
+    assert big["Ordinary Income"]["Itemized Deductions"]["value"] == 48_000      # 40,000 + 8,000 SALT
+    assert big["Ordinary Income"]["Taxable Ordinary Income"]["value"] == pytest.approx(52_001)
 
 
 def test_planner_itemized_total_combines_other_cash_and_daf(adv):
     _, c = _planner(adv, wages=200_000, charitable=10_000, cash_contributions=5_000, other_itemized=30_000, roth_amount=1)
-    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == 45_000
-    assert c["Ordinary Income"]["Taxable Ordinary Income"]["value"] == pytest.approx(155_001)
+    assert c["Ordinary Income"]["Itemized Deductions"]["value"] == 56_000      # 10,000 + 5,000 + 30,000 + 11,000 SALT
+    assert c["Ordinary Income"]["Taxable Ordinary Income"]["value"] == pytest.approx(144_001)
 
 
 def test_planner_cash_contributions_reduce_cash_balance(adv):

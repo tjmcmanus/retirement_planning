@@ -37,64 +37,103 @@
 
       <fieldset>
         <legend>Create estimated taxes for next year</legend>
-        <div class="grid5">
-          <label class="fld">Wages <input type="number" name="wages" step="any" x-model.number="planner.wages"></label>
-          <label class="fld">Trad IRA Distribution <input type="number" name="trad_dist" step="any" x-model.number="planner.trad_dist"></label>
-          <label class="fld">Interest <input type="number" name="interest" step="any" x-model.number="planner.interest"></label>
-          <label class="fld">Long Term Cap Gains <input type="number" name="ltcg" step="any" x-model.number="planner.ltcg"></label>
-          <label class="fld">Short Term Cap Gains <input type="number" name="stcg" step="any" x-model.number="planner.stcg"></label>
+        <div class="formgrid">
+          <!-- Form 1040 -->
+          <div class="taxform">
+            <h3>Form 1040 &mdash; Income</h3>
+            <p class="formsub">U.S. Individual Income Tax Return (projection). Line numbers follow the 2024 form.</p>
+            <div class="frow">
+              <span class="lineno"></span>
+              <label>Tax year
+                <select name="year" x-model.number="planner.year" @change="$nextTick(() => { if (planner.target.startsWith('irmaa:') && !irmaaLimits().includes(Number(planner.target.slice(6)))) planner.target = 'rate:24'; })">
+                  <template x-for="y in (meta ? meta.planner_years : [])" :key="y"><option :value="y" :selected="y === planner.year" x-text="y"></option></template>
+                </select>
+              </label>
+            </div>
+            <div class="frow"><span class="lineno">1a</span><label>Wages, salaries, tips <input type="number" name="wages" step="any" x-model.number="planner.wages"></label></div>
+            <div class="frow"><span class="lineno">2a</span><label>Tax-exempt interest (muni fund dividends) <input type="number" name="tax_exempt_dividends" min="0" step="any" x-model.number="planner.tax_exempt_dividends"></label></div>
+            <div class="frow"><span class="lineno">2b</span><label>Taxable interest <input type="number" name="interest" step="any" x-model.number="planner.interest"></label></div>
+            <div class="frow"><span class="lineno">3a</span><label>Qualified dividends <input type="number" name="qualified_dividends" min="0" step="any" x-model.number="planner.qualified_dividends"></label></div>
+            <div class="frow"><span class="lineno">3b</span><label>Ordinary dividends (not qualified) <input type="number" name="ordinary_dividends" min="0" step="any" x-model.number="planner.ordinary_dividends"></label></div>
+            <div class="frow"><span class="lineno">4a</span><label>IRA distributions (gross) <input type="number" name="trad_dist" step="any" x-model.number="planner.trad_dist"></label></div>
+            <div class="frow"><span class="lineno">7</span><label>Long-term capital gain or (loss) <input type="number" name="ltcg" step="any" x-model.number="planner.ltcg"></label></div>
+            <div class="frow"><span class="lineno">7</span><label>Short-term capital gain or (loss) <input type="number" name="stcg" step="any" x-model.number="planner.stcg"></label></div>
+            <div class="frow"><span class="lineno">26</span><label>Estimated tax payments (federal) <input type="number" name="prepaid" step="any" x-model.number="planner.prepaid"></label></div>
+            <p class="formnote">Social Security (lines 6a/6b) comes from your Social Security schedule.</p>
+          </div>
+
+          <!-- Schedule A -->
+          <div class="taxform">
+            <h3>Schedule A &mdash; Itemized Deductions</h3>
+            <p class="formsub">Used only when the total beats the standard deduction.</p>
+            <div class="frow"><span class="lineno">5a</span><span class="flabel">State income tax: estimated automatically (flat 3%)</span></div>
+            <div class="frow"><span class="lineno">5b</span><span class="flabel">Property tax: from Settings, then limited on line 5e</span></div>
+            <div class="frow"><span class="lineno">11</span><label>Gifts by cash or check <input type="number" name="cash_contributions" min="0" step="any" x-model.number="planner.cash_contributions"></label></div>
+            <div class="frow"><span class="lineno">11/12</span>
+              <label>Donor advised fund: max out
+                <select name="maxdaf" x-model="planner.maxdaf"><option value="N">N</option><option value="Y">Y</option></select>
+              </label>
+            </div>
+            <div class="frow"><span class="lineno">11/12</span><label>Donor advised fund: contribution <input type="number" name="charitable" min="0" step="any" x-model.number="planner.charitable" :disabled="planner.maxdaf === 'Y'"></label></div>
+            <div class="frow"><span class="lineno">11/12</span>
+              <label>Donor advised fund: type
+                <select name="daf_type" x-model="planner.daf_type"><option value="securities">securities</option><option value="cash">cash</option></select>
+              </label>
+            </div>
+            <div class="frow"><span class="lineno">16</span><label>Other itemized (mortgage interest, etc.) <input type="number" name="other_itemized" min="0" step="any" x-model.number="planner.other_itemized"></label></div>
+            <p class="formnote"><strong x-text="planner.daf_type === 'cash' ? '60%' : '30%'"></strong> of AGI limit.
+              Securities: 30% AGI limit, avoids cap gains. Cash: 60% AGI limit.
+              Do not enter state income tax here; it is added automatically.</p>
+          </div>
+
+          <!-- State + planning -->
+          <div class="taxform">
+            <h3>State Return &mdash; Payments</h3>
+            <p class="formsub">Flat 3% estimate of wages, interest, dividends and capital gains.</p>
+            <div class="frow"><span class="lineno"></span><label>State estimated tax payments <input type="number" name="prepaid_state" step="any" x-model.number="planner.prepaid_state"></label></div>
+          </div>
+
+          <div class="taxform">
+            <h3>Form 8606 &mdash; Nondeductible IRA Basis</h3>
+            <p class="formsub">After-tax money already in your traditional IRAs (cost basis).</p>
+            <div class="frow"><span class="lineno">2/14</span><label>Basis carried in from prior years <input type="number" name="ira_basis" min="0" step="any" x-model.number="planner.ira_basis"></label></div>
+            <div class="frow"><span class="lineno">6</span><label>Traditional IRA balance (IRA/SEP/SIMPLE only, no 401(k)) <input type="number" name="ira_balance" min="0" step="any" x-model.number="planner.ira_balance"></label></div>
+            <p class="formnote">Leave at 0 to use the whole tax-deferred balance from your net worth snapshot, which may include 401(k)s.
+              Employer plans are not part of the pro-rata calculation, so enter your IRA-only balance for an accurate tax-free share.</p>
+            <p class="formnote">Enter the gross Roth conversion and gross IRA distribution; the taxable part is calculated for you.
+              The pro-rata rule applies: basis &divide; traditional balance (from your net worth snapshot) is the tax-free share of
+              every conversion and distribution, and the basis left over is shown in the results to carry into next year.
+              The IRS return uses the 12/31 balance plus what you converted or distributed this year; the snapshot balance is the estimate.</p>
+            <p class="formnote">
+              <b>Whole conversion:</b> 273,000 IRA with 53,000 basis, convert all 273,000 &rarr; 53,000 is tax-free (gross &minus; basis),
+              220,000 is taxable, no basis remains.<br>
+              <b>Partial conversion:</b> 600,000 IRA with 53,000 basis, convert 273,000 &rarr; the tax-free share is 53,000 &divide; 600,000
+              = 8.83%, so 24,117 is tax-free, 248,883 is taxable and 28,883 of basis remains.</p>
+          </div>
+
+          <div class="taxform">
+            <h3>Roth Conversion Worksheet</h3>
+            <p class="formsub">Planning inputs that are not on a tax form. The conversion is reported on lines 4a/4b.</p>
+            <div class="frow"><span class="lineno">4a</span><label>Roth conversion amount (gross) <input type="number" name="roth_amount" step="any" x-model.number="planner.roth_amount"></label></div>
+            <div class="frow"><span class="lineno"></span>
+              <label>Max conversion rate
+                <select name="headroom_pct" x-model="planner.target">
+                  <optgroup label="Tax bracket">
+                    <template x-for="r in (meta ? meta.headroom_rates : [])" :key="'r' + r"><option :value="'rate:' + r" x-text="r + '%'"></option></template>
+                  </optgroup>
+                  <template x-if="irmaaLimits().length">
+                    <optgroup label="IRMAA limit (MAGI)">
+                      <template x-for="(l, i) in irmaaLimits()" :key="'i' + l"><option :value="'irmaa:' + l" x-text="'IRMAA tier ' + (i + 1) + ' limit: ' + fmt0(l)"></option></template>
+                    </optgroup>
+                  </template>
+                </select>
+              </label>
+            </div>
+            <p class="formnote">Leave the conversion amount at 0 to fill the bracket up to the max conversion rate automatically.
+              An IRMAA limit fills conversions until gross income (including long-term gains) reaches that Medicare surcharge tier.
+              Account balances come from your latest net worth snapshot.</p>
+          </div>
         </div>
-        <div class="grid5">
-          <label class="fld">Ordinary Dividends <input type="number" name="ordinary_dividends" min="0" step="any" x-model.number="planner.ordinary_dividends"></label>
-          <label class="fld">Qualified Dividends <input type="number" name="qualified_dividends" min="0" step="any" x-model.number="planner.qualified_dividends"></label>
-          <label class="fld">Tax-Exempt Dividends (muni funds) <input type="number" name="tax_exempt_dividends" min="0" step="any" x-model.number="planner.tax_exempt_dividends"></label>
-        </div>
-        <div class="grid5">
-          <label class="fld">Tax Year
-            <select name="year" x-model.number="planner.year" @change="$nextTick(() => { if (planner.target.startsWith('irmaa:') && !irmaaLimits().includes(Number(planner.target.slice(6)))) planner.target = 'rate:24'; })">
-              <template x-for="y in (meta ? meta.planner_years : [])" :key="y"><option :value="y" :selected="y === planner.year" x-text="y"></option></template>
-            </select>
-          </label>
-          <label class="fld">Max Donor Advised Fund
-            <select name="maxdaf" x-model="planner.maxdaf"><option value="N">N</option><option value="Y">Y</option></select>
-          </label>
-          <label class="fld">DAF Contribution
-            <input type="number" name="charitable" min="0" step="any" x-model.number="planner.charitable" :disabled="planner.maxdaf === 'Y'">
-          </label>
-          <label class="fld">Max Conversion Rate
-            <select name="headroom_pct" x-model="planner.target">
-              <optgroup label="Tax bracket">
-                <template x-for="r in (meta ? meta.headroom_rates : [])" :key="'r' + r"><option :value="'rate:' + r" x-text="r + '%'"></option></template>
-              </optgroup>
-              <template x-if="irmaaLimits().length">
-                <optgroup label="IRMAA limit (MAGI)">
-                  <template x-for="(l, i) in irmaaLimits()" :key="'i' + l"><option :value="'irmaa:' + l" x-text="'IRMAA tier ' + (i + 1) + ' limit: ' + fmt0(l)"></option></template>
-                </optgroup>
-              </template>
-            </select>
-          </label>
-        </div>
-        <div class="grid5">
-          <label class="fld">DAF Contribution Type
-            <select name="daf_type" x-model="planner.daf_type">
-              <option value="securities">securities</option><option value="cash">cash</option>
-            </select>
-          </label>
-          <p class="callout info small" style="grid-column: span 2; align-self:end">
-            <strong x-text="planner.daf_type === 'cash' ? '60%' : '30%'"></strong> of AGI limit.
-            Securities: 30% AGI limit, avoids cap gains. Cash: 60% AGI limit.
-          </p>
-        </div>
-        <div class="grid5">
-          <label class="fld">Cash Charitable Contributions <input type="number" name="cash_contributions" min="0" step="any" x-model.number="planner.cash_contributions"></label>
-          <label class="fld">Other Itemized Deductions <input type="number" name="other_itemized" min="0" step="any" x-model.number="planner.other_itemized"></label>
-          <label class="fld">Roth Conversion Amount <input type="number" name="roth_amount" step="any" x-model.number="planner.roth_amount"></label>
-          <label class="fld">Estimated prepaid Fed taxes <input type="number" name="prepaid" step="any" x-model.number="planner.prepaid"></label>
-        </div>
-        <p class="muted small">Account balances below come from your latest net worth snapshot.
-          Itemized deductions (DAF + cash gifts + other, e.g. mortgage interest, state and local taxes up to the cap) are used only when they beat the standard deduction.
-          Leave Roth Conversion Amount at 0 to fill the bracket up to the Max Conversion Rate automatically.
-          An IRMAA limit fills conversions until gross income (including long-term gains) reaches that Medicare surcharge tier.</p>
         <button type="button" class="primary" id="run-planner" @click="run('planner')" :disabled="!!busy.planner">Project this year's changes</button>
         <span class="muted" x-show="!!busy.planner">Calculating...</span>
       </fieldset>
@@ -103,18 +142,47 @@
       <template x-if="res.planner">
         <div id="planner-result">
           <template x-for="w in res.planner.warnings" :key="w"><p class="callout warning" x-text="w"></p></template>
-          <div class="grid5 result-cols">
-            <template x-for="col in res.planner.columns" :key="col.title">
-              <div class="rescol">
-                <h3 x-text="col.title"></h3>
-                <template x-for="(m, i) in col.metrics" :key="m.label">
-                  <div>
-                    <h4 class="kpi-group" x-show="m.group && (i === 0 || col.metrics[i - 1].group !== m.group)" x-text="m.group"></h4>
-                    <div class="kpi" :data-metric="m.label">
-                      <div class="kpi-label" x-text="m.label"></div>
-                      <div class="kpi-value small-value" x-text="fmtMetric(m)"></div>
-                      <div class="kpi-delta" :class="m.delta > 0 ? 'up' : 'down'" x-show="m.delta != null" x-text="fmtDelta(m.delta)"></div>
+          <div class="tsum" id="tax-summary">
+            <div class="tsum-header">
+              <span>Tax Summary &mdash; Income, Deductions &amp; Tax</span>
+              <span x-text="res.planner.summary.year + ' Tax Year'"></span>
+            </div>
+            <template x-for="sec in res.planner.summary.sections" :key="sec.title">
+              <div class="tsum-section" :class="{sub: sec.sub}">
+                <div class="tsum-title" x-text="sec.title"></div>
+                <template x-for="(r, i) in sec.rows" :key="i">
+                  <div class="tsum-row" :class="(r.emph || '') + ' ' + (r.tone ? 'tone-' + r.tone : '') + (r.bold ? ' bold' : '')">
+                    <div class="label" :class="{indent: r.indent}">
+                      <span x-text="r.label"></span>
+                      <em x-show="r.note" x-text="r.note"></em>
+                      <span class="tsum-badge" :class="r.badge && r.badge.cls" x-show="r.badge" x-text="r.badge && r.badge.text"></span>
                     </div>
+                    <div class="amount" :class="{deduct: r.deduct}" x-text="r.text || (r.sign || '') + fmtMetric(r)"></div>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+
+          <h3>Planning &amp; account impact</h3>
+          <div class="grid5 result-cols">
+            <div class="rescol">
+              <h4 class="kpi-group">Planning</h4>
+              <template x-for="m in res.planner.summary.planning" :key="m.label">
+                <div class="kpi" :data-metric="m.label">
+                  <div class="kpi-label" x-text="m.label"></div>
+                  <div class="kpi-value small-value" x-text="fmtMetric(m)"></div>
+                </div>
+              </template>
+            </div>
+            <template x-for="col in res.planner.columns.filter(c => ['Traditional', 'Roth', 'Cash & Broker'].includes(c.title))" :key="col.title">
+              <div class="rescol">
+                <h4 class="kpi-group" x-text="col.title"></h4>
+                <template x-for="m in col.metrics" :key="m.label">
+                  <div class="kpi" :data-metric="m.label">
+                    <div class="kpi-label" x-text="m.label"></div>
+                    <div class="kpi-value small-value" x-text="fmtMetric(m)"></div>
+                    <div class="kpi-delta" :class="m.delta > 0 ? 'up' : 'down'" x-show="m.delta != null" x-text="fmtDelta(m.delta)"></div>
                   </div>
                 </template>
               </div>

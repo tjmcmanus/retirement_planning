@@ -11,6 +11,8 @@ import logging
 from typing import Any, Optional, Tuple, Dict
 from datetime import datetime
 
+from salt_cap import salt_cap_for
+
 from ..base_strategy import BaseLifeStageStrategy
 from ..interfaces import ITaxCalculator, IAccountManager
 from ..models import PortfolioBalances, YearlyStrategy
@@ -516,7 +518,7 @@ class Stage5SocialSecurity(BaseLifeStageStrategy):
         # DAF tax strategy card — new contribution and/or carryforward active
         _s5_cf_new   = tax_result.get('daf_carryforward_new', 0.0)
         _s5_ded_type = tax_result.get('deduction_type', 'Standard')
-        _s5_salt     = min(10_000.0, state_tax + _property_tax)
+        _s5_salt     = min(salt_cap_for(magi, year, filing_status), state_tax + _property_tax)
         if _daf_deductible_s5 > 0 or _daf_carryforward_prior > 0:
             self._log_daf_tax_strategy(
                 strategy=strategy,

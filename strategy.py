@@ -176,6 +176,7 @@ from strategy_core.stages import (
     Stage6RMD,
     Stage7SurvivingSpouse
 )
+from salt_cap import salt_cap_for
 from strategy_core.tax_calculator import TaxCalculator
 from strategy_core.account_manager import AccountManager
 
@@ -1409,8 +1410,11 @@ def optimize_rmd_lookback(strategies: list,
                                 except Exception:
                                     property_tax = 0.0
 
-                                # Calculate SALT cap (state tax + property tax, capped at $10,000)
-                                salt_deduction = min(year_strategy.state_tax + property_tax, 10000)
+                                # Calculate SALT cap (state tax + property tax, capped by the year's MAGI-phased-out cap)
+                                salt_deduction = min(
+                                    year_strategy.state_tax + property_tax,
+                                    salt_cap_for(year_strategy.magi, year_strategy.year, filing_status),
+                                )
                                 
                                 # Total itemized deductions = DAF (capped + carryforward) + SALT
                                 itemized_deduction = _daf_deductible_for_tax + salt_deduction
@@ -4107,7 +4111,8 @@ def _get_latest_retirement_year() -> int:
 def _calculate_daf_for_year(age_primary: int, age_spouse: int, std_deduction: float,
                            state_tax: float = 0.0, property_tax: float = 0.0,
                            brokerage_balance: float = 0.0,
-                           year: Optional[int] = None) -> Tuple[float, float]:
+                           year: Optional[int] = None,
+                           magi: float = 0.0) -> Tuple[float, float]:
     """Calculate DAF contribution and tax deduction excess for a given tax year.
 
     The DAF contribution window is specified as **calendar years** — no age-to-year
@@ -4130,7 +4135,8 @@ def _calculate_daf_for_year(age_primary: int, age_spouse: int, std_deduction: fl
         tax year they turn 70 is the last safe year for a DAF contribution)
 
     When calculating itemized deductions, includes SALT (State And Local Taxes)
-    capped at $10,000 per IRS rules.
+    capped by ``salt_cap_for(magi, year, filing_status)`` (MAGI-phased-out cap from
+    ``salt_tax_parameters.csv``).
 
     Args:
         age_primary: Primary person's age (year − birth_year); used only for
@@ -4140,6 +4146,7 @@ def _calculate_daf_for_year(age_primary: int, age_spouse: int, std_deduction: fl
         state_tax:   State income tax paid (default 0.0).
         property_tax: Property tax paid (default 0.0).
         brokerage_balance: Current brokerage balance (default 0.0).
+        magi: Estimated MAGI for the year, used for the SALT cap phaseout (default 0.0).
         year: Calendar tax year being evaluated.  Required for the year-based
               window check; when None the function returns (0.0, 0.0) to avoid
               misfires.
@@ -4255,8 +4262,9 @@ def _calculate_daf_for_year(age_primary: int, age_spouse: int, std_deduction: fl
         )
         return 0.0, 0.0
 
-    # SALT deduction (State And Local Taxes), capped at $10,000
-    salt_deduction   = min(10000.0, state_tax + property_tax)
+    # SALT deduction (State And Local Taxes), capped by the year's MAGI-phased-out cap
+    salt_deduction   = min(salt_cap_for(magi, _current_year, config_mgr.get_filing_status()),
+                           state_tax + property_tax)
     total_itemized   = daf_contribution + salt_deduction
     daf_tax_excess   = max(0.0, total_itemized - std_deduction)
 

@@ -33,6 +33,7 @@ from advanced_strategies import (
     calculate_sepp,
 )
 from betr_roth_conversion import BETRInputs, calculate_betr
+from salt_cap import salt_cap_for
 from calculations import (
     _CONTRIBUTION_LIMITS,
     calc_roth_conversions,
@@ -196,6 +197,23 @@ def _metric(
     return {"label": label, "value": value, "kind": kind, "delta": delta, "group": group}
 
 
+def _row(label: str, value: float | None = None, *, kind: str = "money0", sign: str = "", text: str | None = None,
+         badge: tuple[str, str] | None = None, note: str | None = None, indent: bool = False, tone: str | None = None,
+         deduct: bool = False, bold: bool = False, emph: str | None = None) -> dict[str, Any]:
+    """One row of the Tax Summary. ``tone`` (good/info/warn) colours the row, ``deduct`` the amount in red, ``emph`` is
+    "total" (AGI, taxable income, total burden) or "tax" (a tax line); ``sign`` is shown before the amount."""
+    return {"label": label, "value": value, "kind": kind, "sign": sign, "text": text, "note": note, "indent": indent,
+            "badge": {"text": badge[0], "cls": badge[1]} if badge else None,
+            "tone": tone, "deduct": deduct, "bold": bold, "emph": emph}
+
+
+# "Taxes Owed" metrics that are already rows of the Tax Summary; everything else is shown as planning metrics.
+_FORM_COVERED_METRICS = {
+    "Income Tax", "Quarterly Fed", "State Tax", "Quarterly State", "DAF", "Cash Contributions",
+    "LT Cap Gains Tax", "Net Investment Income Tax",
+}
+
+
 def tax_planner(
     *,
     wages: float,
@@ -217,6 +235,9 @@ def tax_planner(
     qualified_dividends: float = 0.0,
     cash_contributions: float = 0.0,
     other_itemized: float = 0.0,
+    prepaid_state: float = 0.0,
+    ira_basis: float = 0.0,
+    ira_balance: float = 0.0,
 ) -> dict[str, Any]:
     """Single-year projection. ``balances`` overrides the net worth lookup (used by tests).
 
@@ -238,10 +259,26 @@ def tax_planner(
 
     Social Security for ``year`` comes from ``ssincome.csv``; its taxable part (IRS combined-income formula, which
     depends on the conversion) is included in AGI.
+
+    State tax is a flat ``STATE_TAX_RATE`` estimate. ``prepaid_state`` (estimated state tax already paid) works like
+    ``prepaid`` does for federal: it reduces the State Tax still owed, the quarterly state payment and the cash used,
+    but not the total tax liability behind the effective rate. The full-year estimate plus the property tax from
+    Settings is also an itemized deduction (Schedule A line 5, capped by ``salt_cap_for`` at the year's MAGI-phased-out cap).
+
+    ``ira_basis`` is the after-tax (nondeductible) basis in the traditional IRAs. Form 8606 pro-rata rule: the share of
+    every distribution and conversion that is basis, ``ira_basis / traditional IRA balance``, is not taxed. The
+    denominator is ``ira_balance`` (IRA/SEP/SIMPLE only, no 401(k)) when given, else the net worth snapshot's whole
+    tax-deferred balance. Converting the
+    whole balance therefore makes the taxable part gross - basis; a partial conversion spreads the basis over the whole
+    balance. ``trad_dist`` and ``roth_amount`` are gross amounts; the taxable part is what enters AGI, and the basis
+    left over carries forward.
+
+    Besides the metric ``columns``, the result has a ``summary``: the Tax Summary rows (income, deductions, Schedule A,
+    Form 8606 basis, taxes), plus the planning metrics that are not rows of it.
     """
     from config import get_config_manager
 
-    deferred_dist, cg_income_st = trad_dist, stcg
+    cg_income_st = stcg
     interest_income = interest + ordinary_dividends            # ordinary, whatever the source
 
     # IRS §1211(b): net capital losses can only offset ordinary income up to $3,000/year.
@@ -259,9 +296,19 @@ def tax_planner(
     irmaa_year = _irmaa_pricing_year(year)          # this year's MAGI sets the premiums of this year (tax year + 2)
     people = _people_on_medicare(year + IRMAA_LOOKBACK_YEARS)
     headroom_rate = headroom_pct / 100
+    state_tax = (wages + preferential + cg_income_st + interest_income) * STATE_TAX_RATE
+    state_tax_due = state_tax - prepaid_state
+    property_tax = float(get_config_manager().get("expenses", "living_expenses", {}).get("property_tax", 0) or 0)
+    salt_total = max(0.0, state_tax) + max(0.0, property_tax)
     bal = balances if balances is not None else _balances()
     cash_value, trad_value = bal["cash"], bal["traditional"]
     roth_value, taxable_value = bal["roth"], bal["taxable"]
+    ira_denominator = ira_balance if ira_balance > 0 else trad_value        # Form 8606 line 6: traditional IRAs only
+    if ira_basis > 0 and ira_basis >= ira_denominator:
+        raise ValueError(f"IRA basis must be less than the traditional IRA balance of {ira_denominator:,.0f}")
+    basis_ratio = max(0.0, ira_basis) / ira_denominator if ira_basis > 0 else 0.0     # Form 8606 line 10: the tax-free share
+    deferred_dist = trad_dist * (1 - basis_ratio)           # the taxable parts: everything below taxes these
+    roth_taxable_in = roth_amount * (1 - basis_ratio)
 
     try:
         filing_status = get_config_manager().get_filing_status()
@@ -293,14 +340,17 @@ def tax_planner(
     def _deductions(agi_value: float) -> dict[str, float]:
         """Charitable limits and the deduction taken at this AGI (itemize only when it beats the standard deduction)."""
         base = max(0.0, agi_value)
+        salt_cap = salt_cap_for(agi_value + tax_exempt_dividends, year, filing_status)      # MAGI-based cap
+        salt_ded = min(salt_cap, salt_total)
         cash_cap = cash_pct * base
         cash_ded = min(max(0.0, cash_contributions), cash_cap)
         daf_cap = max(0.0, min(daf_pct * base, cash_cap - cash_ded))      # cash + DAF together stay within 60%
         daf_gift = daf_cap if maxdaf == "Y" else max(0.0, daf1)
         daf_ded = min(daf_gift, daf_cap)
-        itemized = daf_ded + cash_ded + max(0.0, other_itemized)
-        return {"daf_gift": daf_gift, "daf_cap": daf_cap, "cash_ded": cash_ded, "itemized": itemized,
-                "deduction": max(std_deduction, itemized)}
+        itemized = daf_ded + cash_ded + max(0.0, other_itemized) + salt_ded
+        return {"daf_gift": daf_gift, "daf_cap": daf_cap, "daf_ded": daf_ded, "cash_ded": cash_ded, "salt": salt_ded,
+                "salt_cap": salt_cap,
+                "itemized": itemized, "deduction": max(std_deduction, itemized)}
 
     def _taxable_split(ordinary_gross: float, preferential_gross: float, deduction: float) -> tuple[float, float]:
         """(ordinary taxable, preferential taxable): the deduction absorbs ordinary income first, then what is left over
@@ -318,7 +368,7 @@ def tax_planner(
     except Exception:
         pass
 
-    conv_est = roth_amount if roth_amount > 0 else 0.0
+    conv_est = roth_taxable_in if roth_amount > 0 else 0.0
     taxable_ss = _taxable_ss(conv_est)
     for _ in range(100):
         warnings: list[str] = []
@@ -341,7 +391,7 @@ def tax_planner(
         if irmaa_limit is not None:
             if float(irmaa_limit) not in _irmaa_limits(year):
                 raise ValueError(f"{irmaa_limit:,.0f} is not an IRMAA tier limit for {year}")
-            if other_income + taxable_ss + tax_exempt_dividends + roth_amount > irmaa_limit:
+            if other_income + taxable_ss + tax_exempt_dividends + roth_taxable_in > irmaa_limit:
                 warnings.append("Current income already exceeds the target IRMAA limit")
         elif maxrate > headroom_rate:
             warnings.append("Current tax rate exceeds target conversion rate")
@@ -358,7 +408,7 @@ def tax_planner(
                     - calculate_taxable_income(taxable_ord, taxratedf).total_tax
                 )
             elif roth_amount > 0:
-                conversions = roth_amount
+                conversions = roth_taxable_in
                 conversion_tax = calc_roth_conversions_tax(maxrate, headroom_rate, uppermax, taxable_ord, headroom_max, conversions)
             else:
                 conversions, conversion_tax = calc_roth_conversions(maxrate, headroom_rate, uppermax, taxable_ord, headroom_max, 0)
@@ -372,6 +422,10 @@ def tax_planner(
         taxable_ss = (taxable_ss + new_ss) / 2
         conv_est = (conv_est + conversions) / 2
     taxable_ss = _taxable_ss(conversions)
+    gross_conv = roth_amount if roth_amount > 0 else conversions / (1 - basis_ratio)    # conversions is the taxable part
+    basis_in_conv = gross_conv * basis_ratio
+    basis_used = min(ira_basis, basis_ratio * (trad_dist + gross_conv)) if ira_basis > 0 else 0.0
+    basis_left = ira_basis - basis_used
 
     # Real AGI: every income source before deductions, including the Roth conversion and long-term gains.
     # MAGI = AGI + tax-exempt dividends. Non-taxable Social Security is not added back. IRMAA uses MAGI.
@@ -392,7 +446,7 @@ def tax_planner(
     if cash_contributions > d["cash_ded"] + 0.5:
         warnings.append(f"Cash contributions of {cash_contributions:,.0f} exceed the 60% AGI limit of {d['cash_ded']:,.0f}; "
                         "the excess carries forward for up to 5 years.")
-    if 0 < d["itemized"] < std_deduction:
+    if d["itemized"] - d["salt"] > 0 and d["itemized"] < std_deduction:      # only when the user entered deductions
         warnings.append(f"Itemized deductions of {d['itemized']:,.0f} are below the standard deduction of "
                         f"{std_deduction:,.0f}, so the standard deduction is used.")
     if lt_loss_carryforward < 0:
@@ -468,9 +522,8 @@ def tax_planner(
     if tax_exempt_dividends > 0:
         ordinary.append(_metric("Tax-Exempt Dividends", tax_exempt_dividends, group="Special Income"))
 
-    state_tax = (wages + preferential + cg_income_st + interest_income) * STATE_TAX_RATE
-    q_fed = (taxable_income + cg_tax + niit - pd_tax_amount) / 4
-    q_st = state_tax / 4
+    q_fed = max(0.0, taxable_income + cg_tax + niit - pd_tax_amount) / 4      # a refund / overpayment means nothing is due
+    q_st = max(0.0, state_tax_due) / 4
     total_taxes = taxable_income + cg_tax + niit + irmaa_fees + state_tax
     eff_rate = (total_taxes / agi * 100) if agi > 0 else 0.0
 
@@ -489,7 +542,7 @@ def tax_planner(
         taxes.append(_metric("Income Tax", taxable_income + cg_tax - pd_tax_amount))
         taxes.append(_metric("Quarterly Fed", q_fed))
     if state_tax > 0:
-        taxes.append(_metric("State Tax", state_tax))
+        taxes.append(_metric("State Tax", state_tax_due))
         taxes.append(_metric("Quarterly State", q_st))
     if calc_daf > 0:
         taxes.append(_metric("DAF", calc_daf))
@@ -506,22 +559,24 @@ def tax_planner(
     if atm_tax > taxable_income:
         taxes.append(_metric("Additional ATM Taxes", atm_tax - taxable_income))
 
-    if deferred_dist + conversions > 0:
-        trad = [_metric("New Trad Balance", trad_value - deferred_dist - conversions, delta=-deferred_dist - conversions)]
+    if trad_dist + gross_conv > 0:
+        trad = [_metric("New Trad Balance", trad_value - trad_dist - gross_conv, delta=-trad_dist - gross_conv)]
     else:
         trad = [_metric("Trad Balance", trad_value)]
+    if ira_basis > 0:
+        trad.append(_metric("IRA Basis Carried Forward", basis_left, delta=-basis_used))
 
     if conversions > 0:
         roth = [
-            _metric("New Roth Balance", roth_value + conversions, delta=conversions),
-            _metric("Conversion", conversions),
+            _metric("New Roth Balance", roth_value + gross_conv, delta=gross_conv),
+            _metric("Conversion", gross_conv),
             _metric("Conversion Tax", conversion_tax),
         ]
     else:
         roth = [_metric("Roth Balance", roth_value)]
 
-    new_cash = cash_value - state_tax - cg_tax - niit - taxable_income + pd_tax_amount - max(0.0, cash_contributions)
-    new_brok = taxable_value - calc_daf + deferred_dist
+    new_cash = cash_value - state_tax_due - cg_tax - niit - taxable_income + pd_tax_amount - max(0.0, cash_contributions)
+    new_brok = taxable_value - calc_daf + trad_dist
     cash: list[dict] = []
     if new_cash != cash_value:
         cash.append(_metric("New Cash", new_cash, delta=new_cash - cash_value))
@@ -532,8 +587,133 @@ def tax_planner(
     else:
         cash.append(_metric("Broker Balance", taxable_value))
 
+    # --- Tax Summary: income -> AGI, deductions (Schedule A) -> taxable income, then the taxes ----------------------
+    fed_total = taxable_income + cg_tax + niit
+    fed_due = fed_total - pd_tax_amount
+    taxable_total = taxable_ord + pref_taxable
+    burden = fed_total + irmaa_fees + state_tax
+    cash_daf = daf_type == "cash"
+    FULL, PREF, PART = ("Fully taxable", "taxable"), ("Preferential rate", "partial"), ("Partially taxable", "partial")
+
+    income = []
+    ira_badge = PART if basis_ratio > 0 else FULL
+    for label, amount, badge, note in (
+        ("Wages & Salary", wages, FULL, None), ("Taxable Interest", interest, FULL, None),
+        ("Ordinary Dividends", ordinary_dividends, FULL, None), ("Qualified Dividends", qualified_dividends, PREF, None),
+        ("Traditional IRA / 401(k) Distributions", deferred_dist, ira_badge,
+         f"(taxable part of ${trad_dist:,.0f})" if basis_ratio > 0 else None),
+        ("Roth Conversion (Trad \u2192 Roth)", conversions, ira_badge,
+         f"(${gross_conv:,.0f} gross \u2212 ${basis_in_conv:,.0f} basis)" if basis_ratio > 0 else None),
+        ("Short-Term Capital Gains", cg_income_st, FULL, None), ("Long-Term Capital Gains", cg_income_lt, PREF, None),
+    ):
+        if amount != 0:
+            income.append(_row(label, amount, badge=badge, note=note))
+    if ss_benefits > 0:
+        income.append(_row("Social Security Benefits (gross)", ss_benefits, badge=PART))
+        income.append(_row("Taxable portion", taxable_ss, indent=True))
+    income.append(_row("Adjusted Gross Income (AGI)", agi, emph="total"))
+    if tax_exempt_dividends > 0:
+        income.append(_row("Tax-exempt dividends (not in AGI)", tax_exempt_dividends, indent=True))
+        income.append(_row("MAGI (for IRMAA)", magi, indent=True))
+
+    basis_rows = []
+    if ira_basis > 0:
+        basis_rows = [
+            _row("Traditional IRA basis (carried in)", ira_basis),
+            _row("Traditional IRA balance before distributions & conversion", ira_denominator),
+            _row("Tax-free share (basis / balance)", basis_ratio * 100, kind="percent1", indent=True),
+            _row("Roth Conversion (gross)", gross_conv),
+            _row("Basis in conversion (not taxed)", basis_in_conv, sign="\u2212", deduct=True, indent=True),
+            _row("Taxable conversion", conversions, indent=True),
+        ]
+        if trad_dist > 0:
+            basis_rows += [
+                _row("IRA Distributions (gross)", trad_dist),
+                _row("Basis in distributions (not taxed)", trad_dist * basis_ratio, sign="\u2212", deduct=True, indent=True),
+                _row("Taxable distributions", deferred_dist, indent=True),
+            ]
+        basis_rows += [
+            _row("Basis used this year", basis_used, sign="\u2212", deduct=True, bold=True),
+            _row("Remaining basis (carries to next year)", basis_left, tone="info", bold=True),
+        ]
+
+    schedule_a_rows = []
+    if d["daf_gift"] > 0:
+        schedule_a_rows += [
+            _row("DAF Contribution (gifted this year)", d["daf_gift"], badge=("Sch A line 11" if cash_daf else "Sch A line 12", "ded")),
+            _row(f"{'60%' if cash_daf else '30%'} of AGI limit (IRC \u00a7170)", d["daf_cap"], indent=True),
+            _row("Deductible this year", d["daf_ded"], sign="\u2212", deduct=True, bold=True, indent=True),
+        ]
+        if d["daf_gift"] > d["daf_ded"] + 0.5:
+            schedule_a_rows.append(_row("Remaining carryforward (carries to next year)", d["daf_gift"] - d["daf_ded"],
+                                        indent=True, tone="info"))
+    if d["cash_ded"] > 0:
+        schedule_a_rows.append(_row("Cash Gifts", d["cash_ded"], sign="\u2212", deduct=True, badge=("Sch A line 11", "ded")))
+    if salt_total > 0:
+        schedule_a_rows += [
+            _row("State & Local Taxes (SALT)", d["salt"], sign="\u2212", deduct=True,
+                 badge=(f"Sch A line 5, capped ${d['salt_cap']:,.0f}", "ded")),
+            _row("State income tax", max(0.0, state_tax), indent=True),
+        ]
+        if property_tax > 0:
+            schedule_a_rows.append(_row("Property tax", property_tax, indent=True))
+        if salt_total > d["salt_cap"]:
+            schedule_a_rows.append(_row("SALT cap applied \u2014 excess disallowed", salt_total - d["salt_cap"], sign="+",
+                                        indent=True, tone="warn"))
+    if other_itemized > 0:
+        schedule_a_rows.append(_row("Other Itemized Deductions", other_itemized, sign="\u2212", deduct=True,
+                                    badge=("Sch A line 16", "ded")))
+    if schedule_a_rows:
+        std_row = _row("Standard Deduction", std_deduction, note="(reference)")
+        schedule_a_rows.append(_row("Total Itemized Deductions", d["itemized"], sign="\u2212", deduct=True, bold=True))
+        if itemizing:
+            schedule_a_rows.append(_row("\u2713 Itemizing saves over standard deduction", d["itemized"] - std_deduction,
+                                        sign="+", tone="good"))
+        else:
+            schedule_a_rows.append(_row("\u26a0 Itemized < standard \u2014 standard deduction used",
+                                        text=f"${std_deduction - d['itemized']:,.0f} below std", tone="warn"))
+    else:
+        std_row = _row("Standard Deduction", std_deduction, sign="\u2212", deduct=True, badge=("Std deduction", "ded"))
+    taxable_row = _row("Taxable Income", taxable_total, emph="total")
+
+    taxes_rows = [_row("Federal Income Tax", fed_total, emph="tax")]
+    if cg_tax > 0 or niit > 0:
+        taxes_rows.append(_row("Tax on ordinary income", taxable_income, indent=True))
+    if cg_tax > 0:
+        taxes_rows.append(_row("Capital gains tax", cg_tax, indent=True))
+    if niit > 0:
+        taxes_rows.append(_row("Net investment income tax", niit, indent=True))
+    taxes_rows.append(_row("Effective rate (fed / AGI)", fed_total / agi * 100 if agi > 0 else None, kind="percent1",
+                           indent=True, text=None if agi > 0 else "\u2014"))
+    if pd_tax_amount != 0:
+        taxes_rows.append(_row("Less: estimated payments", pd_tax_amount, sign="\u2212", deduct=True, indent=True))
+    taxes_rows.append(_row("Balance due" if fed_due >= 0 else "Refund", abs(fed_due), bold=True, indent=True))
+    taxes_rows.append(_row("Next quarterly payment (Form 1040-ES)", q_fed, indent=True))
+    if irmaa_fees > 0:
+        taxes_rows.append(_row("IRMAA Medicare Surcharge", irmaa_fees, badge=(f"{year + IRMAA_LOOKBACK_YEARS} premiums", "partial")))
+    taxes_rows.append(_row("State Income Tax", state_tax, emph="tax", badge=(f"flat {STATE_TAX_RATE:.0%} estimate", "state")))
+    if prepaid_state != 0:
+        taxes_rows.append(_row("Less: estimated payments", prepaid_state, sign="\u2212", deduct=True, indent=True))
+    taxes_rows.append(_row("Balance due" if state_tax_due >= 0 else "Overpayment", abs(state_tax_due), bold=True, indent=True))
+    taxes_rows.append(_row("Next quarterly payment", q_st, indent=True))
+    taxes_rows.append(_row("Total Tax Burden", burden, emph="total"))
+    taxes_rows.append(_row("All-in rate (total burden / AGI)", eff_rate if agi > 0 else None, kind="percent1", indent=True,
+                           text=None if agi > 0 else "\u2014"))
+
+    sections = [{"title": "Income", "sub": False, "rows": income}]
+    if basis_rows:
+        sections.append({"title": "Form 8606 \u2014 Nondeductible IRA Basis (pro-rata rule)", "sub": False, "rows": basis_rows})
+    if schedule_a_rows:
+        sections.append({"title": "Deductions", "sub": False, "rows": [std_row]})
+        sections.append({"title": "Schedule A \u2014 Itemized Deductions", "sub": True, "rows": schedule_a_rows + [taxable_row]})
+    else:
+        sections.append({"title": "Deductions", "sub": False, "rows": [std_row, taxable_row]})
+    sections.append({"title": "Tax Summary", "sub": False, "rows": taxes_rows})
+    planning = [m for m in taxes if m["label"] not in _FORM_COVERED_METRICS]
+
     return _clean({
         "warnings": warnings,
+        "summary": {"year": year, "sections": sections, "planning": planning},
         "columns": [
             {"title": "Ordinary Income", "metrics": ordinary},
             {"title": "Taxes Owed", "metrics": taxes},

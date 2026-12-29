@@ -2105,8 +2105,12 @@ def render_tax_rates_chart(tax_data: dict) -> None:
         property_tax = 0.0
     
     # Calculate itemized deductions (DAF + SALT)
-    # SALT = State Tax + Property Tax, capped at $10,000
-    salt_deduction = min(10000.0, state_tax + property_tax)
+    # SALT = State Tax + Property Tax, capped by the year's MAGI-phased-out SALT cap
+    from salt_cap import salt_cap_for
+    salt_deduction = min(
+        salt_cap_for(year_data.get('MAGI', year_data.get('AGI', 0)), selected_year, filing_status),
+        state_tax + property_tax,
+    )
     total_itemized = daf + salt_deduction
     
     # Determine actual deduction used

@@ -738,6 +738,9 @@ class TaxPlannerBody(_Strict):
     daf_type: Literal["securities", "cash"] = "securities"
     roth_amount: float = Field(default=0, ge=-1e10, le=1e10)
     prepaid: float = Field(default=0, ge=-1e10, le=1e10)
+    prepaid_state: float = Field(default=0, ge=-1e10, le=1e10)
+    ira_basis: float = Field(default=0, ge=0, le=1e10)
+    ira_balance: float = Field(default=0, ge=0, le=1e10)
     irmaa_limit: float | None = Field(default=None, gt=0, le=1e10)
     tax_exempt_dividends: float = Field(default=0, ge=0, le=1e10)
     ordinary_dividends: float = Field(default=0, ge=0, le=1e10)

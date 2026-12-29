@@ -8,6 +8,8 @@ Within 10 years of retirement - optimize contribution types and account balances
 import logging
 from typing import Any, Optional
 
+from salt_cap import salt_cap_for
+
 from ..base_strategy import BaseLifeStageStrategy
 from ..interfaces import ITaxCalculator, IAccountManager
 from ..models import PortfolioBalances, YearlyStrategy
@@ -345,6 +347,7 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
                     _state_tax_approx, _property_tax,
                     balances.taxable,
                     year=year,
+                    magi=agi_before_conversion + roth_conversion + _prefund_amount,
                 )
                 logger.info(f"Stage 2 [6b/8] DAF contribution=${daf_contribution:,.0f}")
 
@@ -361,8 +364,8 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
                 daf_carryforward_new = _available_daf - _daf_deductible
 
                 # daf_tax_excess = amount by which itemised deductions exceed std deduction.
-                # SALT (state tax + property tax, capped at $10k) is also included.
-                _salt = min(10_000.0, _state_tax_approx + _property_tax)
+                # SALT (state tax + property tax, capped by the year's MAGI-phased-out cap) is also included.
+                _salt = min(salt_cap_for(_agi_for_limit, year, filing_status), _state_tax_approx + _property_tax)
                 _total_itemised = _daf_deductible + _salt
                 daf_tax_excess  = max(0.0, _total_itemised - std_deduction)
 
@@ -446,7 +449,8 @@ class Stage2PrepForRetirement(BaseLifeStageStrategy):
 
         # DAF tax strategy card — new contribution and/or carryforward active
         _s2_cf_prior = kwargs.get('daf_carryforward_prior', 0.0) or 0.0
-        _s2_salt     = min(10_000.0, state_tax + (locals().get('_property_tax') or 0.0))
+        _s2_salt     = min(salt_cap_for(full_agi, year, filing_status),
+                           state_tax + (locals().get('_property_tax') or 0.0))
         _s2_itemized = daf_deductible + _s2_salt
         if daf_contribution > 0 or float(_s2_cf_prior) > 0 or daf_deductible > 0:
             self._log_daf_tax_strategy(
